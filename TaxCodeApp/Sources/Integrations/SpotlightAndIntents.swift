@@ -179,7 +179,74 @@ public enum SpotlightIndexer {
 
             offset = end
         }
+        await indexAllUserNotes(database: database)
         return summaries.count
+    }
+
+    /// Indexes or updates a single user note in Core Spotlight so user annotations appear immediately from `⌘Space`.
+    public static func indexUserNote(section: SectionSummary, noteText: String) async {
+        guard CSSearchableIndex.isIndexingAvailable() else { return }
+        let index = CSSearchableIndex.default()
+        let noteID = "note::\(section.id)"
+        let trimmed = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if trimmed.isEmpty {
+            try? await index.deleteSearchableItems(withIdentifiers: [noteID])
+            return
+        }
+
+        let attrs = CSSearchableItemAttributeSet(contentType: .text)
+        let titleText = "Note: \(section.displayTitle)" + (section.heading.isEmpty ? "" : " — \(section.heading)")
+        attrs.title = titleText
+        attrs.displayName = "Note: \(section.displayTitle)"
+        attrs.contentDescription = trimmed
+        attrs.textContent = "\(section.displayTitle) \(section.heading)\n\(trimmed)"
+        attrs.keywords = ProvisionEntity.makeKeywords(
+            citation: section.displayTitle,
+            number: section.number,
+            heading: section.heading,
+            isIRC: section.corpus == .irc
+        ) + ["Note", "Notes", "Tax Note", "Annotation"]
+
+        let item = CSSearchableItem(
+            uniqueIdentifier: noteID,
+            domainIdentifier: "com.taxdata.reader.notes",
+            attributeSet: attrs
+        )
+        try? await index.indexSearchableItems([item])
+    }
+
+    /// Syncs all saved SQLite user notes into Core Spotlight.
+    public static func indexAllUserNotes(database: TaxDatabase = .shared) async {
+        let annotated = await Task.detached(priority: .utility) {
+            database.allAnnotatedSections()
+        }.value
+        guard !annotated.isEmpty, CSSearchableIndex.isIndexingAvailable() else { return }
+
+        let items: [CSSearchableItem] = annotated.compactMap { entry in
+            let trimmed = entry.note.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            let attrs = CSSearchableItemAttributeSet(contentType: .text)
+            let s = entry.summary
+            attrs.title = "Note: \(s.displayTitle)" + (s.heading.isEmpty ? "" : " — \(s.heading)")
+            attrs.displayName = "Note: \(s.displayTitle)"
+            attrs.contentDescription = trimmed
+            attrs.textContent = "\(s.displayTitle) \(s.heading)\n\(trimmed)"
+            attrs.keywords = ProvisionEntity.makeKeywords(
+                citation: s.displayTitle,
+                number: s.number,
+                heading: s.heading,
+                isIRC: s.corpus == .irc
+            ) + ["Note", "Notes", "Tax Note", "Annotation"]
+            return CSSearchableItem(
+                uniqueIdentifier: "note::\(s.id)",
+                domainIdentifier: "com.taxdata.reader.notes",
+                attributeSet: attrs
+            )
+        }
+        if !items.isEmpty {
+            try? await CSSearchableIndex.default().indexSearchableItems(items)
+        }
     }
 }
 

@@ -51,6 +51,120 @@ enum ProvisionBlockCompiler {
             return ("blk:\(serial)", storageKey)
         }
 
+        func isTableElement(_ node: DocumentNode) -> Bool {
+            node.key == "table" || node.key == "TABLE" || node.key == "GPOTABLE"
+        }
+
+        func containsTableDescendant(_ node: DocumentNode) -> Bool {
+            if isTableElement(node) { return true }
+            return node.elements.contains(where: containsTableDescendant)
+        }
+
+        enum ProseOrTable {
+            case prose([DocumentNode.Content])
+            case table(DocumentNode)
+        }
+
+        func collectSegments(from items: [DocumentNode.Content], into segments: inout [ProseOrTable], buffered: inout [DocumentNode.Content]) {
+            for item in items {
+                if case .element(let elem) = item {
+                    if isTableElement(elem) {
+                        if !buffered.isEmpty {
+                            segments.append(.prose(buffered))
+                            buffered.removeAll()
+                        }
+                        segments.append(.table(elem))
+                    } else if containsTableDescendant(elem) {
+                        collectSegments(from: elem.children, into: &segments, buffered: &buffered)
+                    } else {
+                        buffered.append(item)
+                    }
+                } else {
+                    buffered.append(item)
+                }
+            }
+        }
+
+        func emitProseWithTables(
+            contents: [DocumentNode.Content],
+            anchorPrefix: String,
+            gutter: String?,
+            heading: String?,
+            inExtract: Bool
+        ) {
+            var segments: [ProseOrTable] = []
+            var buffered: [DocumentNode.Content] = []
+            collectSegments(from: contents, into: &segments, buffered: &buffered)
+            if !buffered.isEmpty {
+                segments.append(.prose(buffered))
+            }
+
+            var usedLeadingMeta = false
+            for seg in segments {
+                switch seg {
+                case .prose(let chunk):
+                    let (attr, cites, plain) = buildAttributedFromChildren(chunk)
+                    if plain.isEmpty && (usedLeadingMeta || (gutter == nil && heading == nil)) {
+                        continue
+                    }
+                    let g = usedLeadingMeta ? nil : gutter
+                    let h = usedLeadingMeta ? nil : heading
+                    let ids = makeIDs(preferredAnchor: usedLeadingMeta ? nil : anchorPrefix)
+                    let combinedPlain = [g, h, plain].compactMap { $0 }.joined(separator: " ").lowercased()
+                    blocks.append(RenderedProvisionBlock(
+                        id: ids.viewID,
+                        storageKey: ids.storageKey,
+                        anchorPath: anchorPrefix.isEmpty ? nil : anchorPrefix,
+                        gutterLabel: g,
+                        heading: h,
+                        plainTextLowercased: combinedPlain,
+                        content: plain.isEmpty ? .none : .textBlock(defaultAttributed: attr, citations: cites, isExtract: inExtract)
+                    ))
+                    usedLeadingMeta = true
+
+                case .table(let tableNode):
+                    if !usedLeadingMeta && (gutter != nil || heading != nil) {
+                        let ids = makeIDs(preferredAnchor: anchorPrefix)
+                        let combinedPlain = [gutter, heading].compactMap { $0 }.joined(separator: " ").lowercased()
+                        blocks.append(RenderedProvisionBlock(
+                            id: ids.viewID,
+                            storageKey: ids.storageKey,
+                            anchorPath: anchorPrefix.isEmpty ? nil : anchorPrefix,
+                            gutterLabel: gutter,
+                            heading: heading,
+                            plainTextLowercased: combinedPlain,
+                            content: .none
+                        ))
+                        usedLeadingMeta = true
+                    }
+                    let tIDs = makeIDs(preferredAnchor: nil)
+                    blocks.append(RenderedProvisionBlock(
+                        id: tIDs.viewID,
+                        storageKey: tIDs.storageKey,
+                        anchorPath: anchorPrefix.isEmpty ? nil : anchorPrefix,
+                        gutterLabel: nil,
+                        heading: nil,
+                        plainTextLowercased: tableNode.normalizedText.lowercased(),
+                        content: .table(node: tableNode)
+                    ))
+                }
+            }
+
+            if !usedLeadingMeta && (gutter != nil || heading != nil) {
+                let ids = makeIDs(preferredAnchor: anchorPrefix)
+                let combinedPlain = [gutter, heading].compactMap { $0 }.joined(separator: " ").lowercased()
+                blocks.append(RenderedProvisionBlock(
+                    id: ids.viewID,
+                    storageKey: ids.storageKey,
+                    anchorPath: anchorPrefix.isEmpty ? nil : anchorPrefix,
+                    gutterLabel: gutter,
+                    heading: heading,
+                    plainTextLowercased: combinedPlain,
+                    content: .none
+                ))
+            }
+        }
+
         func emitUSLMOrGenericChildren(of node: DocumentNode, anchorPrefix: String, inExtract: Bool) {
             let children = node.elements.filter { !skippedKeys.contains($0.key) }
             var index = 0
@@ -97,19 +211,7 @@ enum ProvisionBlockCompiler {
                     emitCFRStyleParagraph(node: elem, anchorPrefix: anchorPrefix, isExtract: inExtract)
                     index += 1
                 } else {
-                    let (attr, cites, plain) = buildAttributedFromChildren(elem.children)
-                    if !plain.isEmpty {
-                        let ids = makeIDs(preferredAnchor: nil)
-                        blocks.append(RenderedProvisionBlock(
-                            id: ids.viewID,
-                            storageKey: ids.storageKey,
-                            anchorPath: anchorPrefix.isEmpty ? nil : anchorPrefix,
-                            gutterLabel: nil,
-                            heading: nil,
-                            plainTextLowercased: plain.lowercased(),
-                            content: .textBlock(defaultAttributed: attr, citations: cites, isExtract: inExtract)
-                        ))
-                    }
+                    emitProseWithTables(contents: elem.children, anchorPrefix: anchorPrefix, gutter: nil, heading: nil, inExtract: inExtract)
                     index += 1
                 }
             }
@@ -129,18 +231,13 @@ enum ProvisionBlockCompiler {
 
             // In USLM, attach the immediate opening prose (<chapeau> or <content>) directly under this node's heading + gutter!
             if corpus == .irc, let firstInner = innerElements.first, proseElementKeys.contains(firstInner.key) {
-                let (attr, cites, plain) = buildAttributedFromChildren(firstInner.children)
-                let ids = makeIDs(preferredAnchor: nextAnchor)
-                let combinedPlain = [gutter, heading, plain].compactMap { $0 }.joined(separator: " ").lowercased()
-                blocks.append(RenderedProvisionBlock(
-                    id: ids.viewID,
-                    storageKey: ids.storageKey,
-                    anchorPath: nextAnchor.isEmpty ? nil : nextAnchor,
-                    gutterLabel: gutter,
+                emitProseWithTables(
+                    contents: firstInner.children,
+                    anchorPrefix: nextAnchor,
+                    gutter: gutter,
                     heading: heading,
-                    plainTextLowercased: combinedPlain,
-                    content: plain.isEmpty ? .none : .textBlock(defaultAttributed: attr, citations: cites, isExtract: inExtract)
-                ))
+                    inExtract: inExtract
+                )
 
                 // Emit any remaining children after the opening prose
                 for remaining in innerElements.dropFirst() {
@@ -158,19 +255,13 @@ enum ProvisionBlockCompiler {
                             content: .table(node: remaining)
                         ))
                     } else {
-                        let (remAttr, remCites, remPlain) = buildAttributedFromChildren(remaining.children)
-                        if !remPlain.isEmpty {
-                            let remIDs = makeIDs(preferredAnchor: nil)
-                            blocks.append(RenderedProvisionBlock(
-                                id: remIDs.viewID,
-                                storageKey: remIDs.storageKey,
-                                anchorPath: nextAnchor.isEmpty ? nil : nextAnchor,
-                                gutterLabel: nil,
-                                heading: nil,
-                                plainTextLowercased: remPlain.lowercased(),
-                                content: .textBlock(defaultAttributed: remAttr, citations: remCites, isExtract: inExtract)
-                            ))
-                        }
+                        emitProseWithTables(
+                            contents: remaining.children,
+                            anchorPrefix: nextAnchor,
+                            gutter: nil,
+                            heading: nil,
+                            inExtract: inExtract
+                        )
                     }
                 }
             } else {

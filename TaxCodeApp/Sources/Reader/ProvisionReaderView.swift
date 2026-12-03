@@ -10,8 +10,10 @@ public struct ProvisionReaderView: View {
     public let corpus: CorpusController
     public let isSplitSecondary: Bool
     public let isPopOutWindow: Bool
+    public var initialOpenNote: Bool = false
     public let onNavigate: (ProvisionRoute) -> Void
     public let onOpenCitation: ((CitationTarget, OpenDisposition) -> Void)?
+    public var onStudyDataChanged: (() -> Void)? = nil
 
     @State private var record: SectionRecord?
     @State private var compiledBlocks: [RenderedProvisionBlock] = []
@@ -20,6 +22,8 @@ public struct ProvisionReaderView: View {
     @State private var parentIRC: SectionSummary?
     @State private var adjacent: (previous: SectionSummary?, next: SectionSummary?) = (nil, nil)
     @State private var showNoteEditor: Bool = false
+    @State private var persistedNoteText: String = ""
+    @State private var noteIndexTask: Task<Void, Never>? = nil
     @State private var showOfficialNotes: Bool = false
     @State private var inSectionFilter: String = ""
     @State private var highlightedAnchor: String?
@@ -30,21 +34,24 @@ public struct ProvisionReaderView: View {
         corpus: CorpusController,
         isSplitSecondary: Bool = false,
         isPopOutWindow: Bool = false,
+        initialOpenNote: Bool = false,
         onNavigate: @escaping (ProvisionRoute) -> Void,
-        onOpenCitation: ((CitationTarget, OpenDisposition) -> Void)? = nil
+        onOpenCitation: ((CitationTarget, OpenDisposition) -> Void)? = nil,
+        onStudyDataChanged: (() -> Void)? = nil
     ) {
         self.route = route
         self.document = document
         self.corpus = corpus
         self.isSplitSecondary = isSplitSecondary
         self.isPopOutWindow = isPopOutWindow
+        self.initialOpenNote = initialOpenNote
         self.onNavigate = onNavigate
         self.onOpenCitation = onOpenCitation
+        self.onStudyDataChanged = onStudyDataChanged
     }
 
     private var hasSectionNote: Bool {
-        guard let doc = document?.wrappedValue else { return false }
-        return !doc.note(for: route.sectionID).characters.isEmpty
+        !persistedNoteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var isRoutePinned: Bool {
@@ -65,6 +72,11 @@ public struct ProvisionReaderView: View {
         }
         .onChange(of: route.anchor) { _, newAnchor in
             highlightedAnchor = newAnchor
+        }
+        .onChange(of: initialOpenNote) { _, shouldOpen in
+            if shouldOpen {
+                showNoteEditor = true
+            }
         }
         .environment(\.openURL, OpenURLAction { url in
             handleCitationURL(url)
@@ -185,7 +197,7 @@ public struct ProvisionReaderView: View {
                 }
                 .disabled(adjacent.next == nil)
 
-                if let document {
+                    if let document {
                     if document.wrappedValue.hasBlockEdits(forSectionID: record.summary.id) {
                         Button {
                             document.wrappedValue.resetBlockEdits(forSectionID: record.summary.id)
@@ -197,6 +209,11 @@ public struct ProvisionReaderView: View {
 
                     Button {
                         document.wrappedValue.togglePin(route)
+                        let db = corpus.database
+                        if let folderID = db.bookmarkFolders().first?.id {
+                            _ = try? db.toggleBookmark(sectionID: route.sectionID, folderID: folderID, anchor: route.anchor)
+                            onStudyDataChanged?()
+                        }
                     } label: {
                         Image(systemName: isRoutePinned ? "pin.fill" : "pin")
                     }
@@ -218,6 +235,13 @@ public struct ProvisionReaderView: View {
                         }
                         .help("Split")
                     }
+                } else {
+                    Button {
+                        showNoteEditor.toggle()
+                    } label: {
+                        Image(systemName: hasSectionNote ? "note.text" : "square.and.pencil")
+                    }
+                    .help("Notes")
                 }
 
                 Button {
@@ -338,18 +362,33 @@ public struct ProvisionReaderView: View {
 
     @ViewBuilder
     private func workflowNoteCard(sectionID: String, document: Binding<TaxWorkflowDocument>) -> some View {
-        let noteBinding = Binding<AttributedString>(
-            get: { document.wrappedValue.note(for: sectionID) },
-            set: { document.wrappedValue.setNote($0, for: sectionID) }
+        let summary = record?.summary
+        let noteBinding = Binding<String>(
+            get: { persistedNoteText },
+            set: { newValue in
+                persistedNoteText = newValue
+                document.wrappedValue.setNote(AttributedString(newValue), for: sectionID)
+                try? corpus.database.saveUserNote(newValue, for: sectionID)
+                onStudyDataChanged?()
+
+                noteIndexTask?.cancel()
+                if let summary {
+                    noteIndexTask = Task {
+                        try? await Task.sleep(for: .milliseconds(350))
+                        guard !Task.isCancelled else { return }
+                        await SpotlightIndexer.indexUserNote(section: summary, noteText: newValue)
+                    }
+                }
+            }
         )
 
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Notes")
+                Text("Notes (Indexed in Spotlight)")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                if document.wrappedValue.note(for: sectionID).characters.isEmpty {
+                if persistedNoteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Button("Close") { showNoteEditor = false }
                         .font(.caption)
                         .buttonStyle(.plain)
@@ -398,10 +437,11 @@ public struct ProvisionReaderView: View {
             [RenderedProvisionBlock],
             (previous: SectionSummary?, next: SectionSummary?),
             [SectionSummary],
-            SectionSummary?
+            SectionSummary?,
+            String
         ) in
             guard let rec = db.sectionRecord(forID: sectionID) else {
-                return (nil, [], (nil, nil), [], nil)
+                return (nil, [], (nil, nil), [], nil, "")
             }
             let blocks = ProvisionBlockCompiler.compile(
                 sectionID: rec.summary.id,
@@ -409,14 +449,15 @@ public struct ProvisionReaderView: View {
                 corpus: rec.summary.corpus
             )
             let adj = db.adjacentSections(around: rec.summary)
+            let savedNote = db.userNote(for: sectionID)
             if rec.summary.corpus == .irc {
                 let regs = db.relatedRegulations(forIRCSection: rec.summary.number)
-                return (rec, blocks, adj, regs, nil)
+                return (rec, blocks, adj, regs, nil, savedNote)
             } else {
                 let parent = rec.summary.parentIRC.flatMap {
                     db.resolve(CitationTarget(corpus: .irc, sectionNumber: $0))
                 }
-                return (rec, blocks, adj, [], parent)
+                return (rec, blocks, adj, [], parent, savedNote)
             }
         }.value
 
@@ -426,6 +467,14 @@ public struct ProvisionReaderView: View {
         adjacent = loaded.2
         relatedRegs = loaded.3
         parentIRC = loaded.4
+        let docNote = document?.wrappedValue.note(for: sectionID)
+        let docNotePlain = docNote.map { String($0.characters) } ?? ""
+        persistedNoteText = loaded.5.isEmpty ? docNotePlain : loaded.5
+        if initialOpenNote || !persistedNoteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            showNoteEditor = true
+        } else {
+            showNoteEditor = false
+        }
     }
 
     private func scrollToRouteAnchor(proxy: ScrollViewProxy) {

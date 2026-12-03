@@ -29,6 +29,7 @@ public final class CorpusController {
     public var importedSources: [ImportedSourceInfo] = []
     public var ircGroups: [HierarchyGroup] = []
     public var cfrGroups: [HierarchyGroup] = []
+    public var totalSectionCount: Int = 0
 
     public var isBootstrapping: Bool = false
     public var statusBanner: String?
@@ -81,6 +82,7 @@ public final class CorpusController {
         importedSources = database.importedSources()
         ircGroups = database.hierarchyGroups(for: .irc)
         cfrGroups = database.hierarchyGroups(for: .cfr)
+        totalSectionCount = database.totalSectionCount()
     }
 
     public func title(forSectionID sectionID: String) -> String {

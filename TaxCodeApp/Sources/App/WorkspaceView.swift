@@ -17,55 +17,17 @@ public struct WorkspaceView: View {
 
     public var body: some View {
         NavigationSplitView {
-            sidebarList
-                .navigationSplitViewColumnWidth(min: 175, ideal: 205, max: 260)
+            sidebarView
+                .navigationSplitViewColumnWidth(min: 250, ideal: 300, max: 380)
         } detail: {
             detailContent
-        }
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    windowUI.requestSearchFocus()
-                } label: {
-                    Label("Search", systemImage: "magnifyingglass")
-                }
-                .help("Search (⌘F)")
-
-                Button {
-                    createNewEntity()
-                } label: {
-                    Label("New Entity", systemImage: "plus.rectangle.on.folder")
-                }
-                .help("New Entity (⇧⌘E)")
-
-                Button {
-                    createNewAsset()
-                } label: {
-                    Label("New Asset", systemImage: "cube.box")
-                }
-                .help("New Asset (⇧⌘A)")
-
-                Button {
-                    windowUI.activePane = .todos
-                } label: {
-                    Label("To-Do", systemImage: "checklist")
-                }
-                .help("To-Do (⌘1)")
-
-                Button {
-                    windowUI.activePane = .dayCount
-                } label: {
-                    Label("Days", systemImage: "calendar")
-                }
-                .help("Day Count (⌘2)")
-            }
         }
         .sheet(isPresented: $corpus.isShowingVolumeManager) {
             VolumeManagerSheet(corpus: corpus)
         }
         .focusedSceneValue(\.focusedWindowActions, focusedActions)
         .onChange(of: windowUI.searchFocusRequestToken) { _, _ in
-            windowUI.activePane = .search
+            windowUI.activeSidebarTab = .search
             searchFieldFocused = true
         }
         .onChange(of: windowUI.searchQuery) { _, _ in
@@ -84,24 +46,26 @@ public struct WorkspaceView: View {
             }
         }
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
-            if let id = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String {
-                openRoute(ProvisionRoute(sectionID: id), inNewTab: false)
+            if let rawID = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String {
+                handleSpotlightActivation(identifier: rawID)
             }
         }
         .task {
             NavigationBridge.shared.onOpenRoute = { route in
                 openRoute(route, inNewTab: false)
             }
+            await corpus.bootstrapIfNeeded()
+
             if let pending = NavigationBridge.shared.pendingRoute {
                 NavigationBridge.shared.pendingRoute = nil
                 openRoute(pending, inNewTab: false)
+            } else if document.tabs.isEmpty {
+                if let last = corpus.database.recentHistory(limit: 1).first {
+                    openRoute(ProvisionRoute(sectionID: last.summary.id, anchor: last.anchor), inNewTab: false)
+                } else if let sec1 = corpus.database.resolve(CitationTarget(corpus: .irc, sectionNumber: "1")) {
+                    openRoute(ProvisionRoute(sectionID: sec1.id), inNewTab: false)
+                }
             }
-            if !document.tabs.isEmpty {
-                windowUI.activePane = .reader
-            } else {
-                searchFieldFocused = true
-            }
-            await corpus.bootstrapIfNeeded()
         }
     }
 
@@ -110,10 +74,6 @@ public struct WorkspaceView: View {
     private var focusedActions: FocusedWindowActions {
         FocusedWindowActions(
             focusSearch: { windowUI.requestSearchFocus() },
-            newEntity: { createNewEntity() },
-            newAsset: { createNewAsset() },
-            openTodos: { windowUI.activePane = .todos },
-            openDayCount: { windowUI.activePane = .dayCount },
             newTab: {
                 if let current = document.activeTab?.route {
                     openRoute(current, inNewTab: true)
@@ -132,24 +92,21 @@ public struct WorkspaceView: View {
         )
     }
 
-    private func createNewEntity() {
-        let entity = EntityPrimitive(name: "Entity \(document.entities.count + 1)")
-        document.entities.append(entity)
-        windowUI.selectedEntityID = entity.id
-        windowUI.activePane = .entities
-    }
-
-    private func createNewAsset() {
-        let asset = AssetPrimitive(name: "Asset \(document.assets.count + 1)")
-        document.assets.append(asset)
-        windowUI.selectedAssetID = asset.id
-        windowUI.activePane = .assets
+    private func handleSpotlightActivation(identifier: String) {
+        if identifier.hasPrefix("note::") {
+            let sectionID = String(identifier.dropFirst("note::".count))
+            windowUI.openNoteSectionID = sectionID
+            openRoute(ProvisionRoute(sectionID: sectionID), inNewTab: false)
+        } else {
+            openRoute(ProvisionRoute(sectionID: identifier), inNewTab: false)
+        }
     }
 
     public func openRoute(_ route: ProvisionRoute, inNewTab: Bool = false) {
         let title = corpus.title(forSectionID: route.sectionID)
         document.open(route, title: title, inNewTab: inNewTab)
-        windowUI.activePane = .reader
+        corpus.database.recordHistoryVisit(sectionID: route.sectionID, anchor: route.anchor)
+        windowUI.studyRefreshToken &+= 1
     }
 
     @discardableResult
@@ -163,12 +120,12 @@ public struct WorkspaceView: View {
                 openRoute(route, inNewTab: true)
             case .splitPane:
                 document.openInSplitPane(route)
-                windowUI.activePane = .reader
             }
             return route
         } else {
-            windowUI.activePane = .search
+            windowUI.activeSidebarTab = .search
             windowUI.searchQuery = target.sectionNumber
+            searchFieldFocused = true
             return nil
         }
     }
@@ -179,122 +136,95 @@ public struct WorkspaceView: View {
         } else if let current = document.activeTab?.route {
             let companion = corpus.defaultCompanionRoute(for: current)
             document.openInSplitPane(companion)
-            windowUI.activePane = .reader
         }
     }
 
-    // MARK: - Minimal Sidebar
+    // MARK: - 4-Tab Sidebar with Top Pinning + Spacer
 
-    private var sidebarList: some View {
-        let openTodoCount = document.todos.filter { !$0.isCompleted }.count
-
-        return List(selection: $windowUI.activePane) {
-            Label("Search", systemImage: "magnifyingglass")
-                .tag(WorkspaceSection.search)
-
-            if !document.tabs.isEmpty {
-                Label("Reader", systemImage: "doc.text")
-                    .badge(document.tabs.count)
-                    .tag(WorkspaceSection.reader)
-            }
-
-            Label("Entities", systemImage: "building.2")
-                .badge(document.entities.count)
-                .tag(WorkspaceSection.entities)
-
-            Label("Assets", systemImage: "cube.box")
-                .badge(document.assets.count)
-                .tag(WorkspaceSection.assets)
-
-            Label("To-Do", systemImage: "checklist")
-                .badge(openTodoCount)
-                .tag(WorkspaceSection.todos)
-
-            Label("Day Count", systemImage: "calendar")
-                .tag(WorkspaceSection.dayCount)
-
-            if !document.pinnedProvisions.isEmpty {
-                Section("Pinned") {
-                    ForEach(document.pinnedProvisions) { pin in
-                        let title = corpus.title(forSectionID: pin.route.sectionID)
-                        Button {
-                            openRoute(pin.route, inNewTab: false)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(title)
-                                    .font(.subheadline)
-                                    .lineLimit(1)
-                                if let anchor = pin.route.anchor {
-                                    Text("(\(anchor.replacingOccurrences(of: "/", with: ")(")))")
-                                        .font(.caption.monospaced())
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            Button("Remove Pin", role: .destructive) {
-                                document.togglePin(pin.route)
-                            }
-                        }
-                    }
+    private var sidebarView: some View {
+        VStack(spacing: 0) {
+            Picker("", selection: $windowUI.activeSidebarTab) {
+                ForEach(SidebarTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
                 }
             }
-        }
-        .listStyle(.sidebar)
-    }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 8)
 
-    // MARK: - Detail Router
-
-    @ViewBuilder
-    private var detailContent: some View {
-        switch windowUI.activePane {
-        case .search:
-            searchCanvas
-        case .reader:
-            if document.tabs.isEmpty {
-                searchCanvas
-            } else {
-                readerWorkspace
+            if let banner = corpus.statusBanner {
+                HStack(spacing: 8) {
+                    Text(banner)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    Button {
+                        corpus.statusBanner = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 6)
             }
-        case .entities:
-            EntitiesPrimitiveView(
-                entities: $document.entities,
-                selectedID: $windowUI.selectedEntityID,
-                onAdd: createNewEntity
-            )
-        case .assets:
-            AssetsPrimitiveView(
-                assets: $document.assets,
-                entities: document.entities,
-                selectedID: $windowUI.selectedAssetID,
-                onAdd: createNewAsset
-            )
-        case .todos:
-            TodoPrimitiveView(todos: $document.todos)
-        case .dayCount:
-            DayCountPrimitiveView(state: $document.dayCount)
+
+            Group {
+                switch windowUI.activeSidebarTab {
+                case .search:
+                    searchSidebarTab
+                case .browse:
+                    browseSidebarTab
+                case .pinboards:
+                    pinboardsSidebarTab
+                case .history:
+                    historySidebarTab
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+            Divider()
+
+            HStack {
+                Text("\(corpus.totalSectionCount.formatted()) sections offline")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Button {
+                    corpus.isShowingVolumeManager = true
+                } label: {
+                    Label("Volumes", systemImage: "books.vertical")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    // MARK: - Clean Search Box Canvas (Zero Verbiage)
+    // MARK: - Sidebar: Search Tab
 
-    private var searchCanvas: some View {
+    private var searchSidebarTab: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
 
-                TextField("Search", text: $windowUI.searchQuery)
+                TextField("162(a)(2), 1.141-1, or \"economic effect\"...", text: $windowUI.searchQuery)
                     .textFieldStyle(.plain)
-                    .font(.body)
+                    .font(.subheadline)
                     .focused($searchFieldFocused)
                     .onSubmit {
                         if let first = windowUI.searchHits.first {
-                            openRoute(
-                                ProvisionRoute(sectionID: first.summary.id, anchor: first.targetAnchor),
-                                inNewTab: false
-                            )
+                            openRoute(ProvisionRoute(sectionID: first.summary.id, anchor: first.targetAnchor), inNewTab: false)
                         } else if let target = CitationResolver.parse(windowUI.searchQuery) {
                             openCitation(target, disposition: .currentPane)
                         }
@@ -309,7 +239,16 @@ public struct WorkspaceView: View {
                     }
                     .buttonStyle(.plain)
                 }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, 12)
 
+            HStack(spacing: 8) {
+                Text("Scope")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Picker("", selection: $windowUI.searchScope) {
                     ForEach(SearchScope.allCases) { scope in
                         Text(scope.rawValue).tag(scope)
@@ -317,45 +256,36 @@ public struct WorkspaceView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 150)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
-            .padding(16)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+
+            Divider()
 
             if !windowUI.searchHits.isEmpty {
-                Divider()
                 List(windowUI.searchHits) { hit in
                     let route = ProvisionRoute(sectionID: hit.summary.id, anchor: hit.targetAnchor)
                     Button {
                         openRoute(route, inNewTab: false)
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text(hit.summary.heading.isEmpty ? hit.summary.displayTitle : hit.summary.heading)
-                                    .font(.headline)
-                                    .lineLimit(1)
-                                Spacer(minLength: 8)
-                                HStack(spacing: 3) {
-                                    Text(hit.summary.displayTitle)
-                                    if let anchor = hit.targetAnchor {
-                                        Text("(\(anchor.replacingOccurrences(of: "/", with: ")(")))")
-                                    }
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text(hit.summary.displayTitle)
+                                    .font(.subheadline.weight(.semibold))
+                                if let anchor = hit.targetAnchor {
+                                    Text("(\(anchor.replacingOccurrences(of: "/", with: ")(")))")
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(.secondary)
                                 }
-                                .font(.footnote.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                                Spacer(minLength: 4)
                             }
-
-                            if !hit.summary.breadcrumb.isEmpty {
-                                Text(hit.summary.breadcrumb)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                            if !hit.summary.heading.isEmpty {
+                                Text(hit.summary.heading)
+                                    .font(.caption.weight(.medium))
                                     .lineLimit(1)
                             }
-
                             Text(Self.renderSnippet(hit.snippet))
-                                .font(.footnote)
+                                .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
                         }
@@ -366,19 +296,235 @@ public struct WorkspaceView: View {
                     .contextMenu {
                         Button("Open") { openRoute(route, inNewTab: false) }
                         Button("Open in New Tab") { openRoute(route, inNewTab: true) }
-                        Button("Open in Split View") {
-                            document.openInSplitPane(route)
-                            windowUI.activePane = .reader
-                        }
+                        Button("Open in Split View") { document.openInSplitPane(route) }
                         Button("Open in Separate Window") { openWindow(value: route) }
                     }
                 }
                 .listStyle(.plain)
+            } else if windowUI.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Spacer(minLength: 0)
+                ContentUnavailableView(
+                    "Instant Citation & FTS5 Search",
+                    systemImage: "magnifyingglass",
+                    description: Text("Type a citation like 351(a), 704(b), or 1.141-1, or search exact phrases in quotes.")
+                )
+                .padding(.horizontal, 12)
+                Spacer(minLength: 0)
             } else {
-                Spacer()
+                Spacer(minLength: 0)
+                ContentUnavailableView.search(text: windowUI.searchQuery)
+                    .padding(.horizontal, 12)
+                Spacer(minLength: 0)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    // MARK: - Sidebar: Browse Tab
+
+    private var browseSidebarTab: some View {
+        let groups = windowUI.browseScope == .irc ? corpus.ircGroups : corpus.cfrGroups
+
+        return VStack(spacing: 0) {
+            Picker("", selection: $windowUI.browseScope) {
+                Text("IRC (26 U.S.C.)").tag(CitationTarget.CorpusKind.irc)
+                Text("Regs (26 C.F.R.)").tag(CitationTarget.CorpusKind.cfr)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+
+            Divider()
+
+            List {
+                ForEach(groups) { group in
+                    let isExpanded = windowUI.expandedBreadcrumbs.contains(group.id)
+                    DisclosureGroup(
+                        isExpanded: Binding(
+                            get: { isExpanded },
+                            set: { open in
+                                if open {
+                                    windowUI.expandedBreadcrumbs.insert(group.id)
+                                } else {
+                                    windowUI.expandedBreadcrumbs.remove(group.id)
+                                }
+                            }
+                        )
+                    ) {
+                        ForEach(group.sections) { sec in
+                            Button {
+                                openRoute(ProvisionRoute(sectionID: sec.id), inNewTab: false)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(sec.displayTitle)
+                                        .font(.caption.weight(.semibold))
+                                    if !sec.heading.isEmpty {
+                                        Text(sec.heading)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    } label: {
+                        Text(group.breadcrumb)
+                            .font(.caption.weight(.medium))
+                            .lineLimit(2)
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    // MARK: - Sidebar: Pinboards & Notes Tab
+
+    private var pinboardsSidebarTab: some View {
+        let _ = windowUI.studyRefreshToken
+        let annotated = corpus.database.allAnnotatedSections()
+        let bookmarks = corpus.database.bookmarks()
+
+        return Group {
+            if annotated.isEmpty && bookmarks.isEmpty && document.pinnedProvisions.isEmpty {
+                VStack {
+                    Spacer(minLength: 0)
+                    ContentUnavailableView(
+                        "No Notes or Pins Yet",
+                        systemImage: "note.text",
+                        description: Text("Add a note or pin any Code or Regulation section to find it here and in Spotlight.")
+                    )
+                    .padding(.horizontal, 12)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    if !annotated.isEmpty {
+                        Section("Notes (\(annotated.count))") {
+                            ForEach(annotated) { entry in
+                                Button {
+                                    windowUI.openNoteSectionID = entry.summary.id
+                                    openRoute(ProvisionRoute(sectionID: entry.summary.id), inNewTab: false)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(entry.summary.displayTitle)
+                                            .font(.subheadline.weight(.semibold))
+                                        Text(entry.note.trimmingCharacters(in: .whitespacesAndNewlines))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(2)
+                                    }
+                                    .padding(.vertical, 2)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    if !document.pinnedProvisions.isEmpty || !bookmarks.isEmpty {
+                        Section("Pinned") {
+                            ForEach(document.pinnedProvisions) { pin in
+                                let title = corpus.title(forSectionID: pin.route.sectionID)
+                                Button {
+                                    openRoute(pin.route, inNewTab: false)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text(title)
+                                            .font(.subheadline)
+                                            .lineLimit(1)
+                                        if let anchor = pin.route.anchor {
+                                            Text("(\(anchor.replacingOccurrences(of: "/", with: ")(")))")
+                                                .font(.caption.monospaced())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button("Remove Pin", role: .destructive) {
+                                        document.togglePin(pin.route)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .listStyle(.sidebar)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    // MARK: - Sidebar: History Tab
+
+    private var historySidebarTab: some View {
+        let _ = windowUI.studyRefreshToken
+        let entries = corpus.database.recentHistory(limit: 100)
+
+        return Group {
+            if entries.isEmpty {
+                VStack {
+                    Spacer(minLength: 0)
+                    ContentUnavailableView(
+                        "No Recent History",
+                        systemImage: "clock",
+                        description: Text("Sections you open will appear here.")
+                    )
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    ForEach(entries) { entry in
+                        Button {
+                            openRoute(ProvisionRoute(sectionID: entry.summary.id, anchor: entry.anchor), inNewTab: false)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entry.summary.displayTitle)
+                                    .font(.subheadline.weight(.semibold))
+                                if !entry.summary.heading.isEmpty {
+                                    Text(entry.summary.heading)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .listStyle(.plain)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    // MARK: - Detail Reader
+
+    @ViewBuilder
+    private var detailContent: some View {
+        if let activeTab = document.activeTab {
+            readerWorkspace(activeTab: activeTab)
+        } else {
+            ContentUnavailableView(
+                "Select a Provision",
+                systemImage: "building.columns",
+                description: Text("Search or browse the Internal Revenue Code and Treasury Regulations.")
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 
     private static func renderSnippet(_ rawSnippet: String) -> AttributedString {
@@ -407,41 +553,41 @@ public struct WorkspaceView: View {
         return result
     }
 
-    // MARK: - Reader Workspace (Tabs + Split Pane)
-
-    private var readerWorkspace: some View {
+    private func readerWorkspace(activeTab: ReaderTab) -> some View {
         VStack(spacing: 0) {
             tabBar
             Divider()
 
-            if let activeTab = document.activeTab {
-                if let split = document.splitPane {
-                    HStack(spacing: 0) {
-                        ProvisionReaderView(
-                            route: activeTab.route,
-                            document: $document,
-                            corpus: corpus,
-                            isSplitSecondary: false,
-                            onNavigate: { nextRoute in openRoute(nextRoute, inNewTab: false) },
-                            onOpenCitation: { target, disp in _ = openCitation(target, disposition: disp) }
-                        )
-                        .frame(minWidth: 320, maxWidth: .infinity)
-
-                        Divider()
-
-                        secondarySplitPaneView(split: split)
-                            .frame(minWidth: 320, maxWidth: .infinity)
-                    }
-                } else {
+            if let split = document.splitPane {
+                HStack(spacing: 0) {
                     ProvisionReaderView(
                         route: activeTab.route,
                         document: $document,
                         corpus: corpus,
                         isSplitSecondary: false,
+                        initialOpenNote: windowUI.openNoteSectionID == activeTab.route.sectionID,
                         onNavigate: { nextRoute in openRoute(nextRoute, inNewTab: false) },
-                        onOpenCitation: { target, disp in _ = openCitation(target, disposition: disp) }
+                        onOpenCitation: { target, disp in _ = openCitation(target, disposition: disp) },
+                        onStudyDataChanged: { windowUI.studyRefreshToken &+= 1 }
                     )
+                    .frame(minWidth: 320, maxWidth: .infinity)
+
+                    Divider()
+
+                    secondarySplitPaneView(split: split)
+                        .frame(minWidth: 320, maxWidth: .infinity)
                 }
+            } else {
+                ProvisionReaderView(
+                    route: activeTab.route,
+                    document: $document,
+                    corpus: corpus,
+                    isSplitSecondary: false,
+                    initialOpenNote: windowUI.openNoteSectionID == activeTab.route.sectionID,
+                    onNavigate: { nextRoute in openRoute(nextRoute, inNewTab: false) },
+                    onOpenCitation: { target, disp in _ = openCitation(target, disposition: disp) },
+                    onStudyDataChanged: { windowUI.studyRefreshToken &+= 1 }
+                )
             }
         }
     }
@@ -482,9 +628,6 @@ public struct WorkspaceView: View {
 
                             Button {
                                 document.closeTab(tab.id)
-                                if document.tabs.isEmpty {
-                                    windowUI.activePane = .search
-                                }
                             } label: {
                                 Image(systemName: "xmark")
                                     .font(.system(size: 9, weight: .bold))
@@ -559,7 +702,8 @@ public struct WorkspaceView: View {
                 corpus: corpus,
                 isSplitSecondary: true,
                 onNavigate: { nextRoute in document.openInSplitPane(nextRoute) },
-                onOpenCitation: { target, disp in _ = openCitation(target, disposition: disp) }
+                onOpenCitation: { target, disp in _ = openCitation(target, disposition: disp) },
+                onStudyDataChanged: { windowUI.studyRefreshToken &+= 1 }
             )
         }
     }

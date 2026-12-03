@@ -4,6 +4,7 @@ import TaxData
 
 @main
 struct TaxCodeApp: App {
+    @State private var document = TaxWorkflowDocument()
     @State private var corpus = CorpusController()
     @FocusedValue(\.focusedWindowActions) private var windowActions
     @AppStorage("readerFontSize") private var readerFontSize: Double = 16.0
@@ -13,11 +14,11 @@ struct TaxCodeApp: App {
     }
 
     var body: some Scene {
-        DocumentGroup(newDocument: TaxWorkflowDocument()) { file in
-            WorkspaceView(document: file.$document, corpus: corpus)
+        WindowGroup("Tax Code") {
+            WorkspaceView(document: $document, corpus: corpus)
         }
         #if os(macOS)
-        .defaultSize(width: 1180, height: 800)
+        .defaultSize(width: 1220, height: 820)
         #endif
         .commands {
             CommandGroup(after: .textEditing) {
@@ -25,21 +26,6 @@ struct TaxCodeApp: App {
                     windowActions?.focusSearch()
                 }
                 .keyboardShortcut("f", modifiers: .command)
-                .disabled(windowActions == nil)
-            }
-
-            CommandGroup(after: .newItem) {
-                Divider()
-                Button("New Entity") {
-                    windowActions?.newEntity()
-                }
-                .keyboardShortcut("e", modifiers: [.command, .shift])
-                .disabled(windowActions == nil)
-
-                Button("New Asset") {
-                    windowActions?.newAsset()
-                }
-                .keyboardShortcut("a", modifiers: [.command, .shift])
                 .disabled(windowActions == nil)
             }
 
@@ -66,18 +52,6 @@ struct TaxCodeApp: App {
                     windowActions?.focusSearch()
                 }
                 .keyboardShortcut("k", modifiers: .command)
-                .disabled(windowActions == nil)
-
-                Button("To-Do") {
-                    windowActions?.openTodos()
-                }
-                .keyboardShortcut("1", modifiers: .command)
-                .disabled(windowActions == nil)
-
-                Button("Day Count") {
-                    windowActions?.openDayCount()
-                }
-                .keyboardShortcut("2", modifiers: .command)
                 .disabled(windowActions == nil)
 
                 Divider()

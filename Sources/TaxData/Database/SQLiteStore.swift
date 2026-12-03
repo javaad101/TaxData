@@ -1,3 +1,4 @@
+import Compression
 import Foundation
 import SQLite3
 
@@ -19,12 +20,52 @@ public enum TaxDatabaseError: Error, LocalizedError, Sendable {
 /// BM25 full-text search, Spotlight indexing, Siri/Apple Intelligence queries, and user study data.
 public final class TaxDatabase: @unchecked Sendable {
     public static let shared: TaxDatabase = {
+        installBundledSeedIfNeeded()
         do {
             return try TaxDatabase(url: defaultDatabaseURL())
         } catch {
             return try! TaxDatabase(inMemory: true)
         }
     }()
+
+    /// Extracts the bundled `taxlaw-seed.sqlite.zlib` corpus into Application Support on first launch
+    /// so all 8,299 IRC & Treasury Regulation sections are immediately available offline.
+    public static func installBundledSeedIfNeeded(from bundle: Bundle = .main) {
+        let dbURL = defaultDatabaseURL()
+        let fm = FileManager.default
+        if fm.fileExists(atPath: dbURL.path),
+           let attrs = try? fm.attributesOfItem(atPath: dbURL.path),
+           let size = attrs[.size] as? NSNumber,
+           size.int64Value > 1024 * 1024 {
+            return
+        }
+        guard let seedURL = bundle.url(forResource: "taxlaw-seed", withExtension: "sqlite.zlib") else {
+            return
+        }
+        let tmpURL = dbURL.deletingLastPathComponent().appendingPathComponent("taxlaw-seed-extracting.sqlite")
+        try? fm.removeItem(at: tmpURL)
+        do {
+            let fhIn = try FileHandle(forReadingFrom: seedURL)
+            defer { try? fhIn.close() }
+            fm.createFile(atPath: tmpURL.path, contents: nil)
+            let fhOut = try FileHandle(forWritingTo: tmpURL)
+            var closedOut = false
+            defer { if !closedOut { try? fhOut.close() } }
+            let filter = try InputFilter(.decompress, using: .zlib) { length in
+                try fhIn.read(upToCount: length)
+            }
+            while let chunk = try filter.readData(ofLength: 262_144) {
+                if chunk.isEmpty { break }
+                try fhOut.write(contentsOf: chunk)
+            }
+            try fhOut.close()
+            closedOut = true
+            try? fm.removeItem(at: dbURL)
+            try fm.moveItem(at: tmpURL, to: dbURL)
+        } catch {
+            try? fm.removeItem(at: tmpURL)
+        }
+    }
 
     public static func defaultDatabaseURL() -> URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!

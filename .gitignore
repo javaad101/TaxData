@@ -9,3 +9,5 @@ DerivedData/
 Data/*.xml
 Data/*.pdf
 Data/*.zip
+TaxCodeApp/Resources/taxlaw-seed.sqlite.zlib
+build/
