@@ -7,6 +7,7 @@ public struct PopOutProvisionWindow: View {
     @State private var currentRoute: ProvisionRoute?
     @State private var backStack: [ProvisionRoute] = []
     @State private var forwardStack: [ProvisionRoute] = []
+    @State private var showInspector: Bool = false
 
     public init(initialRoute: ProvisionRoute?, corpus: CorpusController) {
         self.initialRoute = initialRoute
@@ -18,34 +19,39 @@ public struct PopOutProvisionWindow: View {
         VStack(spacing: 0) {
             if let route = currentRoute {
                 HStack(spacing: 8) {
-                    Button {
-                        if let prev = backStack.popLast() {
-                            forwardStack.append(route)
-                            currentRoute = prev
+                    BackForwardGlassPillView(
+                        canGoBack: !backStack.isEmpty,
+                        canGoForward: !forwardStack.isEmpty,
+                        onGoBack: {
+                            if let prev = backStack.popLast() {
+                                forwardStack.append(route)
+                                currentRoute = prev
+                            }
+                        },
+                        onGoForward: {
+                            if let next = forwardStack.popLast() {
+                                backStack.append(route)
+                                currentRoute = next
+                            }
                         }
-                    } label: {
-                        Image(systemName: "chevron.left")
-                    }
-                    .disabled(backStack.isEmpty)
-
-                    Button {
-                        if let next = forwardStack.popLast() {
-                            backStack.append(route)
-                            currentRoute = next
-                        }
-                    } label: {
-                        Image(systemName: "chevron.right")
-                    }
-                    .disabled(forwardStack.isEmpty)
+                    )
 
                     Text(corpus.title(forSectionID: route.sectionID))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
 
                     Spacer()
+
+                    Button {
+                        showInspector.toggle()
+                    } label: {
+                        Label("Notes Inspector", systemImage: "sidebar.right")
+                            .labelStyle(.iconOnly)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Show/Hide Notes Inspector")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .background(.bar)
@@ -64,11 +70,26 @@ public struct PopOutProvisionWindow: View {
                             forwardStack.removeAll()
                             currentRoute = next
                         }
+                    },
+                    onToggleNotes: {
+                        showInspector.toggle()
                     }
                 )
             } else {
                 ContentUnavailableView("Select a Provision", systemImage: "doc.text")
             }
+        }
+        .inspector(isPresented: $showInspector) {
+            NotesInspectorView(
+                sectionID: currentRoute?.sectionID,
+                corpus: corpus,
+                document: nil,
+                onStudyDataChanged: {},
+                onClose: {
+                    showInspector = false
+                }
+            )
+            .inspectorColumnWidth(min: 250, ideal: 300, max: 420)
         }
         #if os(macOS)
         .frame(minWidth: 560, minHeight: 520)

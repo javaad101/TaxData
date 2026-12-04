@@ -1,11 +1,10 @@
 import Foundation
-import SwiftUI
 import TaxData
 
 /// A single flat, gutter-aligned reading/editing unit:
 /// - `gutterLabel`: Minimized designator shown in the delineated left gutter (e.g., `"(a)"`, `"(1)"`, `"(i)"`).
 /// - `heading`: Clean plain-string heading rendered in its own standalone `Text` view.
-/// - `content`: Either an editable `AttributedString` body (rendered in its own `TextEditor` instance) or a table.
+/// - `content`: Either a selectable `AttributedString` body (rendered in a native `Text` view) or a table.
 struct RenderedProvisionBlock: Identifiable, Sendable {
     enum ContentKind: Sendable {
         case none
@@ -229,7 +228,6 @@ enum ProvisionBlockCompiler {
 
             let innerElements = elem.elements.filter { !skippedKeys.contains($0.key) }
 
-            // In USLM, attach the immediate opening prose (<chapeau> or <content>) directly under this node's heading + gutter!
             if corpus == .irc, let firstInner = innerElements.first, proseElementKeys.contains(firstInner.key) {
                 emitProseWithTables(
                     contents: firstInner.children,
@@ -239,7 +237,6 @@ enum ProvisionBlockCompiler {
                     inExtract: inExtract
                 )
 
-                // Emit any remaining children after the opening prose
                 for remaining in innerElements.dropFirst() {
                     if Provision.structuralKeys.contains(remaining.key) {
                         emitStructuralNode(remaining, anchorPrefix: nextAnchor, inExtract: inExtract)
@@ -287,7 +284,6 @@ enum ProvisionBlockCompiler {
         func emitCFRStyleParagraph(node: DocumentNode, anchorPrefix: String, isExtract: Bool) {
             var slice = node.children[...]
 
-            // Repeatedly peel off chained `(designator) <I>Heading</I>—` prefixes before the final paragraph body
             var currentGutter: String? = nil
             var currentHeading: String? = nil
             var currentAnchor: String? = nil
@@ -305,17 +301,14 @@ enum ProvisionBlockCompiler {
                 slice = afterDesignator
                 trimLeadingWhitespace(in: &slice)
 
-                // Check if immediately followed by an italic heading element (<I>, <i>, or <E T="03"/"04">)
                 if let firstContent = slice.first,
                    case .element(let elem) = firstContent,
                    isCFRHeadingElement(elem) {
                     currentHeading = cleanHeadingString(elem.normalizedText)
                     slice = slice.dropFirst()
 
-                    // Strip any period right outside `</I>` (e.g. `<I>General rule</I>. `)
                     stripLeadingPeriodOrDashBeforeProse(in: &slice, preserveChainedDashDesignator: true)
 
-                    // Check if chained straight into another subdivision: `—(1) <I>General rule.</I>`
                     if startsWithChainedDashAndDesignator(slice) {
                         stripLeadingDashesAndSpaces(in: &slice)
                         let ids = makeIDs(preferredAnchor: parsedAnchorToken)
@@ -338,7 +331,6 @@ enum ProvisionBlockCompiler {
                 break
             }
 
-            // Also support standalone `<P><I>Example 1.</I> ...</P>` without parenthesized designator
             if currentGutter == nil && currentHeading == nil {
                 trimLeadingWhitespace(in: &slice)
                 if let firstContent = slice.first,
@@ -400,7 +392,6 @@ enum ProvisionBlockCompiler {
         }
     }
 
-    /// Peels leading `(a)` or chained `(2)(i)` at the start of a paragraph text run.
     private static func peelLeadingDesignator(
         from slice: ArraySlice<DocumentNode.Content>
     ) -> (display: String, firstToken: String, remainder: ArraySlice<DocumentNode.Content>)? {
@@ -600,173 +591,5 @@ enum ProvisionBlockCompiler {
             || text.contains("Section ")
             || text.contains("U.S.C.")
             || text.contains("I.R.C.")
-    }
-}
-
-// MARK: - Gutter-Delineated Scrollable Heading + TextEditor Sheet
-
-struct GutterProvisionSheetView: View {
-    static let gutterWidth: CGFloat = 68
-
-    let blocks: [RenderedProvisionBlock]
-    let fontSize: Double
-    let highlightedAnchor: String?
-    let filterQueryLowercased: String
-    var document: Binding<TaxWorkflowDocument>?
-    @Binding var transientEdits: [String: AttributedString]
-    let onOpenCitation: (CitationTarget, OpenDisposition) -> Void
-    let onPopOutCitation: (CitationTarget) -> Void
-
-    var body: some View {
-        LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(blocks) { block in
-                if filterQueryLowercased.isEmpty || block.plainTextLowercased.contains(filterQueryLowercased) {
-                    GutterBlockRowView(
-                        block: block,
-                        fontSize: fontSize,
-                        isAnchorHighlighted: (highlightedAnchor != nil && block.anchorPath == highlightedAnchor),
-                        document: document,
-                        transientEdits: $transientEdits,
-                        onOpenCitation: onOpenCitation,
-                        onPopOutCitation: onPopOutCitation
-                    )
-                    .id(block.id)
-                }
-            }
-        }
-        .background(alignment: .leading) {
-            HStack(spacing: 0) {
-                Rectangle()
-                    .fill(Color.primary.opacity(0.03))
-                    .frame(width: Self.gutterWidth)
-                Rectangle()
-                    .fill(Color.primary.opacity(0.12))
-                    .frame(width: 1)
-            }
-        }
-    }
-}
-
-private struct GutterBlockRowView: View {
-    let block: RenderedProvisionBlock
-    let fontSize: Double
-    let isAnchorHighlighted: Bool
-    var document: Binding<TaxWorkflowDocument>?
-    @Binding var transientEdits: [String: AttributedString]
-    let onOpenCitation: (CitationTarget, OpenDisposition) -> Void
-    let onPopOutCitation: (CitationTarget) -> Void
-
-    @State private var isHovered = false
-
-    private func bindingForText(_ defaultText: AttributedString) -> Binding<AttributedString> {
-        Binding<AttributedString>(
-            get: {
-                if let doc = document?.wrappedValue {
-                    return doc.blockText(storageKey: block.storageKey, defaultText: defaultText)
-                }
-                return transientEdits[block.storageKey] ?? defaultText
-            },
-            set: { newValue in
-                if let document {
-                    document.wrappedValue.setBlockText(newValue, storageKey: block.storageKey, defaultText: defaultText)
-                } else {
-                    var cleaned = newValue
-                    cleaned.font = nil
-                    transientEdits[block.storageKey] = cleaned
-                }
-            }
-        )
-    }
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            // Delineated Left Gutter
-            HStack(spacing: 0) {
-                Spacer(minLength: 4)
-                if let label = block.gutterLabel {
-                    Text(label)
-                        .font(.system(size: max(11, fontSize - 3), weight: .regular, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            .padding(.trailing, 10)
-            .padding(.top, block.heading != nil ? 9 : 11)
-            .frame(width: GutterProvisionSheetView.gutterWidth, alignment: .trailing)
-
-            // Vertical Gutter Rule Spacer (1pt drawn by parent background)
-            Spacer().frame(width: 1)
-
-            // Right Content Column: Standalone Heading `Text` + Editable `TextEditor`
-            VStack(alignment: .leading, spacing: 4) {
-                if let heading = block.heading {
-                    Text(heading)
-                        .font(.system(size: fontSize + 1, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .textSelection(.enabled)
-                        .padding(.leading, 5)
-                        .padding(.top, 4)
-                }
-
-                switch block.content {
-                case .none:
-                    EmptyView()
-
-                case .textBlock(let defaultAttributed, let citations, let isExtract):
-                    TextEditor(text: bindingForText(defaultAttributed))
-                        .font(.system(size: fontSize))
-                        .lineSpacing(4)
-                        .scrollDisabled(true)
-                        .scrollContentBackground(.hidden)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(isExtract ? 8 : 0)
-                        .background(
-                            isExtract ? Color.secondary.opacity(0.07) : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 6)
-                        )
-                        .contextMenu {
-                            if !citations.isEmpty {
-                                Section("Citations") {
-                                    ForEach(citations, id: \.self) { target in
-                                        Menu(target.canonicalString) {
-                                            Button("Open") { onOpenCitation(target, .currentPane) }
-                                            Button("Open in New Tab") { onOpenCitation(target, .newTab) }
-                                            Button("Open in Split View") { onOpenCitation(target, .splitPane) }
-                                            Button("Open in Separate Window") { onPopOutCitation(target) }
-                                        }
-                                    }
-                                }
-                            }
-                            Button("Reset Block Text") {
-                                if let document {
-                                    document.wrappedValue.blockEdits.removeValue(forKey: block.storageKey)
-                                } else {
-                                    transientEdits.removeValue(forKey: block.storageKey)
-                                }
-                            }
-                        }
-
-                case .table(let node):
-                    StatutoryTableView(tableNode: node)
-                        .padding(.leading, 5)
-                        .padding(.vertical, 4)
-                }
-            }
-            .padding(.leading, 14)
-            .padding(.trailing, 20)
-            .padding(.vertical, 6)
-            .frame(maxWidth: 920, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .background {
-            if isAnchorHighlighted {
-                Color.accentColor.opacity(0.10)
-            } else if isHovered {
-                Color.primary.opacity(0.025)
-            }
-        }
-        .onHover { hovering in
-            isHovered = hovering
-        }
     }
 }

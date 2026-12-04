@@ -12,6 +12,18 @@ public enum SidebarTab: String, CaseIterable, Identifiable, Hashable, Sendable {
     public var id: String { rawValue }
 }
 
+public enum ViewVisibilityKey {
+    public static let showTabBar = "view.showTabBar"
+    public static let showSectionToolbar = "view.showSectionToolbar"
+    public static let showRelatedRegs = "view.showRelatedRegs"
+    public static let showSubsectionJumpBar = "view.showSubsectionJumpBar"
+    public static let showSectionGutter = "view.showSectionGutter"
+    public static let showHistoryNotes = "view.showHistoryNotes"
+    public static let showSidebarFooter = "view.showSidebarFooter"
+    public static let showSearchScope = "view.showSearchScope"
+    public static let showNotesInspector = "view.showNotesInspector"
+}
+
 @MainActor
 @Observable
 public final class WindowUIState {
@@ -21,9 +33,7 @@ public final class WindowUIState {
     public var searchScope: SearchScope = .all
     public var searchHits: [SearchHit] = []
     public var browseScope: CitationTarget.CorpusKind = .irc
-    public var expandedBreadcrumbs: Set<String> = []
     public var searchFocusRequestToken: Int = 0
-    public var openNoteSectionID: String? = nil
     public var studyRefreshToken: Int = 0
 
     public init() {}
@@ -49,9 +59,18 @@ public struct FocusedWindowActions {
     public var toggleSplitPane: @MainActor () -> Void
     public var goBack: @MainActor () -> Void
     public var goForward: @MainActor () -> Void
+    public var toggleNotes: @MainActor () -> Void
+    public var togglePin: @MainActor () -> Void
+    public var previousSection: @MainActor () -> Void
+    public var nextSection: @MainActor () -> Void
+    public var openInNewWindow: @MainActor () -> Void
     public var canNewTab: Bool
     public var canGoBack: Bool
     public var canGoForward: Bool
+    public var canToggleSectionActions: Bool
+    public var isCurrentPinned: Bool
+    public var canGoPreviousSection: Bool
+    public var canGoNextSection: Bool
 }
 
 public extension FocusedValues {
