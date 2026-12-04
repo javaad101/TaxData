@@ -1,4 +1,12 @@
 #!/usr/bin/env python3
+#
+#  build_seed_db.py
+#  TaxCode
+#
+#  Created by Javaad Ali.
+#  Copyright © 2026 Javaad Ali. All rights reserved.
+#
+
 """Build a clean, pre-indexed Tax Code & Regulations SQLite seed compressed with raw deflate."""
 
 from pathlib import Path

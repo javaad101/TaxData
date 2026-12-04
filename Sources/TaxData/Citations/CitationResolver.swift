@@ -1,3 +1,11 @@
+//
+//  CitationResolver.swift
+//  TaxData
+//
+//  Created by Javaad Ali.
+//  Copyright © 2026 Javaad Ali. All rights reserved.
+//
+
 import Foundation
 
 /// Represents a parsed legal citation pointing to an IRC or Treasury Regulation section

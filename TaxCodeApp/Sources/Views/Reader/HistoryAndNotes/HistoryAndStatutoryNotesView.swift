@@ -1,3 +1,11 @@
+//
+//  HistoryAndStatutoryNotesView.swift
+//  TaxCode
+//
+//  Created by Javaad Ali.
+//  Copyright © 2026 Javaad Ali. All rights reserved.
+//
+
 import SwiftUI
 import TaxData
 

@@ -1,3 +1,11 @@
+//
+//  LegalCorpus.swift
+//  TaxData
+//
+//  Created by Javaad Ali.
+//  Copyright © 2026 Javaad Ali. All rights reserved.
+//
+
 import Foundation
 
 /// An indexed statutory or regulatory corpus (e.g., Title 26 IRC or CFR Title 26 Treasury Regulations)

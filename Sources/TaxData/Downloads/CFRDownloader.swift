@@ -1,3 +1,11 @@
+//
+//  CFRDownloader.swift
+//  TaxData
+//
+//  Created by Javaad Ali.
+//  Copyright © 2026 Javaad Ali. All rights reserved.
+//
+
 import Foundation
 
 public struct CFRVolumeSpec: Sendable, Hashable, Identifiable {
