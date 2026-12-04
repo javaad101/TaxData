@@ -4,7 +4,8 @@ import TaxData
 struct MailSidebarView: View {
     let corpus: CorpusController
     @Binding var selection: SidebarSelection
-    let refreshToken: Int
+    let folders: [BookmarkFolder]
+    let folderCounts: [String: Int]
     let onCreateFolder: () -> Void
     let onRenameFolder: (BookmarkFolder) -> Void
     let onReorderFolders: ([String]) -> Void
@@ -13,10 +14,6 @@ struct MailSidebarView: View {
     @State private var isHoveringFoldersHeader: Bool = false
 
     var body: some View {
-        let _ = refreshToken
-        let folders = corpus.database.userFolders()
-        let counts = corpus.database.folderSectionCounts()
-
         List(selection: Binding<SidebarSelection?>(
             get: { selection },
             set: { if let newValue = $0 { selection = newValue } }
@@ -35,7 +32,7 @@ struct MailSidebarView: View {
 
             Section {
                 ForEach(folders) { folder in
-                    let count = counts[folder.id] ?? 0
+                    let count = folderCounts[folder.id] ?? 0
                     HStack {
                         Label(folder.name, systemImage: "folder")
                         Spacer(minLength: 4)

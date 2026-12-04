@@ -8,12 +8,12 @@ struct ProvisionListRowView: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(primaryHeading)
+                    Text(item.primaryHeading)
                         .font(.headline)
                         .lineLimit(1)
 
-                    if !subheading.isEmpty {
-                        Text(subheading)
+                    if !item.subheading.isEmpty {
+                        Text(item.subheading)
                             .font(.subheadline)
                             .foregroundStyle(.primary.opacity(0.85))
                             .lineLimit(1)
@@ -22,51 +22,27 @@ struct ProvisionListRowView: View {
 
                 Spacer(minLength: 8)
 
-                Text(sectionReference)
+                Text(item.sectionReference)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
 
-            Text(bodyPreview)
-                .font(.body)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
+            if let snippet = item.snippet, !snippet.isEmpty {
+                Text(Self.renderHighlightedSnippet(snippet))
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            } else {
+                Text(item.cleanPreview)
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
         }
         .padding(.leading, 6)
         .padding(.vertical, 4)
         .contentShape(Rectangle())
-    }
-
-    private var primaryHeading: String {
-        let heading = item.summary.heading.trimmingCharacters(in: .whitespacesAndNewlines)
-        return heading.isEmpty ? item.summary.displayTitle : heading
-    }
-
-    private var subheading: String {
-        let parts = item.summary.breadcrumb
-            .components(separatedBy: " › ")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        return parts.last ?? (item.summary.corpus == .irc ? "Internal Revenue Code" : "Treasury Regulations")
-    }
-
-    private var sectionReference: String {
-        let base = "§ \(item.summary.number)"
-        if let anchor = item.targetAnchor, !anchor.isEmpty {
-            return "\(base)(\(anchor.replacingOccurrences(of: "/", with: ")(")))"
-        }
-        return base
-    }
-
-    private var bodyPreview: AttributedString {
-        if let snippet = item.snippet, !snippet.isEmpty {
-            return Self.renderHighlightedSnippet(snippet)
-        }
-        let clean = item.summary.previewText
-            .replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return AttributedString(clean)
     }
 
     private static func renderHighlightedSnippet(_ rawSnippet: String) -> AttributedString {

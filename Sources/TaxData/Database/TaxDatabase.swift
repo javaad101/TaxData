@@ -192,13 +192,20 @@ extension TaxDatabase {
             let ftsHits: [SearchHit] = {
                 let scopeClause = scope == .all ? "" : "AND sections_fts.corpus = ?"
                 let sql = """
+                    WITH top AS (
+                        SELECT rowid, id, bm25(sections_fts, 0.0, 0.0, 12.0, 8.0, 2.0, 1.0) AS score
+                        FROM sections_fts
+                        WHERE sections_fts MATCH ? \(scopeClause)
+                        ORDER BY score
+                        LIMIT ?
+                    )
                     SELECT s.id, s.source_id, s.corpus, s.number, s.display_title, s.heading, s.breadcrumb, s.parent_irc, substr(s.body_text, 1, 320), s.sort_order,
                            snippet(sections_fts, 5, '«', '»', '…', 26)
                     FROM sections_fts
-                    JOIN sections s ON s.id = sections_fts.id
-                    WHERE sections_fts MATCH ? \(scopeClause)
-                    ORDER BY bm25(sections_fts, 0.0, 0.0, 12.0, 8.0, 2.0, 1.0)
-                    LIMIT ?;
+                    JOIN top ON sections_fts.rowid = top.rowid
+                    JOIN sections s ON s.id = top.id
+                    WHERE sections_fts MATCH ?
+                    ORDER BY top.score;
                 """
                 guard let stmt = try? prepareUnlocked(sql) else { return [] }
                 defer { sqlite3_finalize(stmt) }
@@ -210,6 +217,8 @@ extension TaxDatabase {
                     paramIdx += 1
                 }
                 sqlite3_bind_int64(stmt, paramIdx, sqlite3_int64(limit))
+                paramIdx += 1
+                bindText(stmt, paramIdx, ftsQuery)
 
                 var rows: [SearchHit] = []
                 while sqlite3_step(stmt) == SQLITE_ROW {

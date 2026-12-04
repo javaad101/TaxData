@@ -11,6 +11,7 @@ public struct WorkspaceView: View {
     @State private var newFolderName: String = ""
     @State private var folderBeingRenamed: BookmarkFolder? = nil
     @State private var renameFolderText: String = ""
+    @State private var cachedAdjacent: (previous: SectionSummary?, next: SectionSummary?) = (nil, nil)
     @FocusState private var listFocused: Bool
 
     public init(document: Binding<TaxWorkflowDocument>, corpus: CorpusController) {
@@ -23,7 +24,8 @@ public struct WorkspaceView: View {
             MailSidebarView(
                 corpus: corpus,
                 selection: $windowUI.sidebarSelection,
-                refreshToken: windowUI.studyRefreshToken,
+                folders: windowUI.userFolders,
+                folderCounts: windowUI.folderSectionCounts,
                 onCreateFolder: {
                     windowUI.isShowingNewFolderPrompt = true
                 },
@@ -106,14 +108,18 @@ public struct WorkspaceView: View {
         }
         .searchable(text: $windowUI.searchQuery, prompt: "Search")
         .onSubmit(of: .search) {
-            windowUI.submittedSearchQuery = windowUI.searchQuery
-            windowUI.reloadList(using: corpus.database)
-            if let first = windowUI.listItems.first {
-                windowUI.selectedSectionID = first.id
-                openRoute(ProvisionRoute(sectionID: first.summary.id, anchor: first.targetAnchor), inNewTab: false)
-                listFocused = true
-            } else if let target = CitationResolver.parse(windowUI.submittedSearchQuery) {
-                openCitation(target, disposition: .currentPane)
+            let query = windowUI.searchQuery
+            windowUI.submittedSearchQuery = query
+            Task { @MainActor in
+                let completed = await windowUI.reloadListAsync(using: corpus.database, corpusTotalCount: corpus.totalSectionCount)
+                guard completed else { return }
+                if let first = windowUI.listItems.first {
+                    windowUI.selectedSectionID = first.id
+                    openRoute(ProvisionRoute(sectionID: first.summary.id, anchor: first.targetAnchor), inNewTab: false)
+                    listFocused = true
+                } else if let target = CitationResolver.parse(query) {
+                    openCitation(target, disposition: .currentPane)
+                }
             }
         }
         .sheet(isPresented: $corpus.isShowingVolumeManager) {
@@ -155,22 +161,25 @@ public struct WorkspaceView: View {
         .onChange(of: windowUI.searchQuery) { _, newValue in
             if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !windowUI.submittedSearchQuery.isEmpty {
                 windowUI.submittedSearchQuery = ""
-                windowUI.reloadList(using: corpus.database)
+                windowUI.triggerReload(using: corpus.database, corpusTotalCount: corpus.totalSectionCount)
             }
         }
         .onChange(of: windowUI.sidebarSelection) { _, _ in
-            windowUI.reloadList(using: corpus.database)
+            windowUI.triggerReload(using: corpus.database, corpusTotalCount: corpus.totalSectionCount)
         }
         .onChange(of: windowUI.favoritesOnly) { _, _ in
-            windowUI.reloadList(using: corpus.database)
+            windowUI.triggerReload(using: corpus.database, corpusTotalCount: corpus.totalSectionCount)
         }
         .onChange(of: windowUI.studyRefreshToken) { _, _ in
-            windowUI.reloadList(using: corpus.database)
+            windowUI.refreshFolders(using: corpus.database)
+            if windowUI.favoritesOnly || windowUI.sidebarSelection != .all {
+                windowUI.triggerReload(using: corpus.database, corpusTotalCount: corpus.totalSectionCount)
+            }
         }
         .onChange(of: windowUI.selectedSectionID) { _, newID in
             guard let newID else { return }
             if document.activeTab?.route.sectionID != newID {
-                let item = windowUI.listItems.first(where: { $0.id == newID })
+                let item = windowUI.item(forID: newID)
                 openRoute(ProvisionRoute(sectionID: newID, anchor: item?.targetAnchor), inNewTab: false)
             }
         }
@@ -188,12 +197,28 @@ public struct WorkspaceView: View {
                 handleSpotlightActivation(identifier: rawID)
             }
         }
+        .task(id: document.activeTab?.route.sectionID) {
+            guard let secID = document.activeTab?.route.sectionID else {
+                cachedAdjacent = (nil, nil)
+                return
+            }
+            let db = corpus.database
+            let adj = await Task.detached(priority: .utility) {
+                guard let summary = db.summary(forID: secID) else {
+                    return (previous: Optional<SectionSummary>.none, next: Optional<SectionSummary>.none)
+                }
+                return db.adjacentSections(around: summary)
+            }.value
+            guard !Task.isCancelled else { return }
+            cachedAdjacent = adj
+        }
         .task {
             NavigationBridge.shared.onOpenRoute = { route in
                 openRoute(route, inNewTab: false)
             }
             await corpus.bootstrapIfNeeded()
-            windowUI.reloadList(using: corpus.database)
+            windowUI.refreshFolders(using: corpus.database)
+            await windowUI.reloadListAsync(using: corpus.database, corpusTotalCount: corpus.totalSectionCount)
 
             if let pending = NavigationBridge.shared.pendingRoute {
                 NavigationBridge.shared.pendingRoute = nil
@@ -222,8 +247,7 @@ public struct WorkspaceView: View {
 
     private var focusedActions: FocusedWindowActions {
         let activeRoute = document.activeTab?.route
-        let activeSummary = activeRoute.flatMap { corpus.database.summary(forID: $0.sectionID) }
-        let adjacent = activeSummary.map { corpus.database.adjacentSections(around: $0) } ?? (previous: nil, next: nil)
+        let adjacent = cachedAdjacent
         let isPinned = activeRoute.map { document.isPinned($0) || document.hasAnyPin(forSectionID: $0.sectionID) } ?? false
 
         return FocusedWindowActions(
@@ -292,8 +316,10 @@ public struct WorkspaceView: View {
         if windowUI.selectedSectionID != route.sectionID {
             windowUI.selectedSectionID = route.sectionID
         }
-        corpus.database.recordHistoryVisit(sectionID: route.sectionID, anchor: route.anchor)
-        windowUI.studyRefreshToken &+= 1
+        let db = corpus.database
+        Task.detached(priority: .utility) {
+            db.recordHistoryVisit(sectionID: route.sectionID, anchor: route.anchor)
+        }
     }
 
     @discardableResult
@@ -312,7 +338,7 @@ public struct WorkspaceView: View {
         } else {
             windowUI.searchQuery = target.sectionNumber
             windowUI.submittedSearchQuery = target.sectionNumber
-            windowUI.reloadList(using: corpus.database)
+            windowUI.triggerReload(using: corpus.database, corpusTotalCount: corpus.totalSectionCount)
             return nil
         }
     }

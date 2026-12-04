@@ -12,7 +12,7 @@ struct ProvisionListColumnView: View {
     let onToggleFolderMembership: (String, String) -> Void
 
     var body: some View {
-        let folders = corpus.database.userFolders()
+        let folders = windowUI.userFolders
         let scopeTitle = windowUI.scopeTitle(folders: folders)
         let count = windowUI.listItems.count
         let favSuffix = windowUI.favoritesOnly ? " · Flagged" : ""
@@ -37,48 +37,52 @@ struct ProvisionListColumnView: View {
                 }
             } else {
                 List(windowUI.listItems, selection: $windowUI.selectedSectionID) { item in
-                    let route = ProvisionRoute(sectionID: item.summary.id, anchor: item.targetAnchor)
                     ProvisionListRowView(item: item)
                         .tag(item.id)
-                        .contextMenu {
-                            Button("Open in New Tab") {
-                                onOpenNewTab(route)
-                            }
-                            Button("Open in Split View") {
-                                onOpenInSplitPane(route)
-                            }
-                            Button("Open in Separate Window") {
-                                onPopOut(route)
-                            }
-                            Divider()
-                            let memberFolderIDs = corpus.database.bookmarkedFolderIDs(for: item.summary.id)
-                            Button {
-                                onToggleFolderMembership(item.summary.id, TaxDatabase.favoritesFolderID)
-                            } label: {
-                                Label(
-                                    memberFolderIDs.contains(TaxDatabase.favoritesFolderID) ? "Remove Flag" : "Flag",
-                                    systemImage: memberFolderIDs.contains(TaxDatabase.favoritesFolderID) ? "flag.slash" : "flag"
-                                )
-                            }
-                            if !folders.isEmpty {
-                                Menu("Folders") {
-                                    ForEach(folders) { folder in
-                                        Button {
-                                            onToggleFolderMembership(item.summary.id, folder.id)
-                                        } label: {
-                                            if memberFolderIDs.contains(folder.id) {
-                                                Label(folder.name, systemImage: "checkmark")
-                                            } else {
-                                                Label(folder.name, systemImage: "folder")
-                                            }
+                }
+                .id(windowUI.listScopeID)
+                .listStyle(.inset)
+                .focused(listFocused)
+                .contextMenu(forSelectionType: String.self) { selectedIDs in
+                    if let sectionID = selectedIDs.first {
+                        let item = windowUI.item(forID: sectionID)
+                        let route = ProvisionRoute(sectionID: sectionID, anchor: item?.targetAnchor)
+                        let memberFolderIDs = corpus.database.bookmarkedFolderIDs(for: sectionID)
+                        Button("Open in New Tab") {
+                            onOpenNewTab(route)
+                        }
+                        Button("Open in Split View") {
+                            onOpenInSplitPane(route)
+                        }
+                        Button("Open in Separate Window") {
+                            onPopOut(route)
+                        }
+                        Divider()
+                        Button {
+                            onToggleFolderMembership(sectionID, TaxDatabase.favoritesFolderID)
+                        } label: {
+                            Label(
+                                memberFolderIDs.contains(TaxDatabase.favoritesFolderID) ? "Remove Flag" : "Flag",
+                                systemImage: memberFolderIDs.contains(TaxDatabase.favoritesFolderID) ? "flag.slash" : "flag"
+                            )
+                        }
+                        if !folders.isEmpty {
+                            Menu("Folders") {
+                                ForEach(folders) { folder in
+                                    Button {
+                                        onToggleFolderMembership(sectionID, folder.id)
+                                    } label: {
+                                        if memberFolderIDs.contains(folder.id) {
+                                            Label(folder.name, systemImage: "checkmark")
+                                        } else {
+                                            Label(folder.name, systemImage: "folder")
                                         }
                                     }
                                 }
                             }
                         }
+                    }
                 }
-                .listStyle(.inset)
-                .focused(listFocused)
             }
         }
         .navigationTitle(windowUI.isSearching ? "Searching" : scopeTitle)
