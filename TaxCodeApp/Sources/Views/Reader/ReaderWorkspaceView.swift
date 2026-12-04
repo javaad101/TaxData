@@ -2,6 +2,8 @@ import SwiftUI
 import TaxData
 
 struct ReaderWorkspaceView: View {
+    @AppStorage(ViewVisibilityKey.showTabBar) private var showTabBar: Bool = false
+
     @Binding var document: TaxWorkflowDocument
     @Bindable var corpus: CorpusController
     @Bindable var windowUI: WindowUIState
@@ -15,13 +17,14 @@ struct ReaderWorkspaceView: View {
     var body: some View {
         if let activeTab = document.activeTab {
             VStack(spacing: 0) {
-                ReaderTabStripView(
-                    document: $document,
-                    corpus: corpus,
-                    onPopOutRoute: onPopOutRoute,
-                    onToggleSplitPane: onToggleSplitPane
-                )
-                Divider()
+                if showTabBar {
+                    ReaderTabStripView(
+                        document: $document,
+                        onPopOutRoute: onPopOutRoute,
+                        onToggleSplitPane: onToggleSplitPane
+                    )
+                    Divider()
+                }
 
                 if let split = document.splitPane {
                     HStack(spacing: 0) {
@@ -63,12 +66,10 @@ struct ReaderWorkspaceView: View {
                 }
             }
         } else {
-            ContentUnavailableView(
-                "Select a Provision",
-                systemImage: "building.columns",
-                description: Text("Search or browse the Internal Revenue Code and Treasury Regulations.")
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Text("No Section Selected")
+                .font(.title2)
+                .foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }

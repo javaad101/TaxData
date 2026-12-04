@@ -14,8 +14,6 @@ struct TaxCodeApp: App {
     @AppStorage(ViewVisibilityKey.showSubsectionJumpBar) private var showSubsectionJumpBar: Bool = false
     @AppStorage(ViewVisibilityKey.showSectionGutter) private var showSectionGutter: Bool = false
     @AppStorage(ViewVisibilityKey.showHistoryNotes) private var showHistoryNotes: Bool = false
-    @AppStorage(ViewVisibilityKey.showSidebarFooter) private var showSidebarFooter: Bool = false
-    @AppStorage(ViewVisibilityKey.showSearchScope) private var showSearchScope: Bool = false
     @AppStorage(ViewVisibilityKey.showNotesInspector) private var showNotesInspector: Bool = false
 
     init() {
@@ -27,7 +25,7 @@ struct TaxCodeApp: App {
             WorkspaceView(document: $document, corpus: corpus)
         }
         #if os(macOS)
-        .defaultSize(width: 1220, height: 820)
+        .defaultSize(width: 1320, height: 840)
         #endif
         .commands {
             CommandGroup(after: .textEditing) {
@@ -46,8 +44,6 @@ struct TaxCodeApp: App {
                 Toggle("Subsection Jump Bar", isOn: $showSubsectionJumpBar)
                 Toggle("Subsection Gutter", isOn: $showSectionGutter)
                 Toggle("History & Statutory Notes", isOn: $showHistoryNotes)
-                Toggle("Sidebar Status Bar", isOn: $showSidebarFooter)
-                Toggle("Search Scope", isOn: $showSearchScope)
                 Toggle("Notes Inspector", isOn: $showNotesInspector)
 
                 Divider()
@@ -170,8 +166,6 @@ struct TaxCodeApp: App {
         showSubsectionJumpBar = visible
         showSectionGutter = visible
         showHistoryNotes = visible
-        showSidebarFooter = visible
-        showSearchScope = visible
         showNotesInspector = visible
     }
 }

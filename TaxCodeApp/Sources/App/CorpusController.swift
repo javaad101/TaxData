@@ -27,6 +27,7 @@ public final class CorpusController {
     public let ingestor: CorpusIngestor
 
     public var importedSources: [ImportedSourceInfo] = []
+    public var subtitles: [SubtitleInfo] = []
     public var ircGroups: [HierarchyGroup] = []
     public var cfrGroups: [HierarchyGroup] = []
     public var totalSectionCount: Int = 0
@@ -80,6 +81,7 @@ public final class CorpusController {
 
     public func refreshMetadata() {
         importedSources = database.importedSources()
+        subtitles = database.subtitles()
         ircGroups = database.hierarchyGroups(for: .irc)
         cfrGroups = database.hierarchyGroups(for: .cfr)
         totalSectionCount = database.totalSectionCount()

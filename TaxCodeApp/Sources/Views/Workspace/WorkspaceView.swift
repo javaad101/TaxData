@@ -1,3 +1,4 @@
+import AppKit
 import CoreSpotlight
 import SwiftUI
 import TaxData
@@ -9,7 +10,9 @@ public struct WorkspaceView: View {
     @Bindable public var corpus: CorpusController
 
     @State private var windowUI = WindowUIState()
-    @FocusState private var searchFieldFocused: Bool
+    @State private var isSearchPresented: Bool = false
+    @State private var newFolderName: String = ""
+    @FocusState private var listFocused: Bool
 
     public init(document: Binding<TaxWorkflowDocument>, corpus: CorpusController) {
         self._document = document
@@ -18,26 +21,39 @@ public struct WorkspaceView: View {
 
     public var body: some View {
         NavigationSplitView {
-            SidebarContainerView(
-                document: $document,
+            MailSidebarView(
                 corpus: corpus,
-                windowUI: windowUI,
-                searchFieldFocused: $searchFieldFocused,
-                onOpenRoute: { route, inNewTab in
-                    openRoute(route, inNewTab: inNewTab)
-                },
-                onOpenNote: { sectionID in
-                    showNotesInspector = true
-                    openRoute(ProvisionRoute(sectionID: sectionID), inNewTab: false)
-                },
-                onOpenCitation: { target, disposition in
-                    _ = openCitation(target, disposition: disposition)
-                },
-                onPopOutRoute: { route in
-                    openWindow(value: route)
+                selection: $windowUI.sidebarSelection,
+                refreshToken: windowUI.studyRefreshToken,
+                onDeleteFolder: { folderID in
+                    if windowUI.sidebarSelection == .folder(folderID) {
+                        windowUI.sidebarSelection = .all
+                    }
+                    try? corpus.database.deleteBookmarkFolder(id: folderID)
+                    windowUI.studyRefreshToken &+= 1
                 }
             )
-            .navigationSplitViewColumnWidth(min: 250, ideal: 300, max: 380)
+            .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 270)
+        } content: {
+            ProvisionListColumnView(
+                windowUI: windowUI,
+                corpus: corpus,
+                listFocused: $listFocused,
+                onOpenNewTab: { route in
+                    openRoute(route, inNewTab: true)
+                },
+                onOpenInSplitPane: { route in
+                    document.openInSplitPane(route)
+                },
+                onPopOut: { route in
+                    openWindow(value: route)
+                },
+                onToggleFolderMembership: { sectionID, folderID in
+                    _ = try? corpus.database.toggleBookmark(sectionID: sectionID, folderID: folderID)
+                    windowUI.studyRefreshToken &+= 1
+                }
+            )
+            .navigationSplitViewColumnWidth(min: 280, ideal: 340, max: 460)
         } detail: {
             ReaderWorkspaceView(
                 document: $document,
@@ -59,6 +75,97 @@ public struct WorkspaceView: View {
                     showNotesInspector.toggle()
                 }
             )
+            .toolbar {
+                ToolbarItemGroup(placement: .navigation) {
+                    BackForwardGlassPillView(
+                        canGoBack: !(document.activeTab?.backStack.isEmpty ?? true),
+                        canGoForward: !(document.activeTab?.forwardStack.isEmpty ?? true),
+                        onGoBack: {
+                            document.goBackInActiveTab { corpus.title(forSectionID: $0) }
+                            windowUI.selectedSectionID = document.activeTab?.route.sectionID
+                        },
+                        onGoForward: {
+                            document.goForwardInActiveTab { corpus.title(forSectionID: $0) }
+                            windowUI.selectedSectionID = document.activeTab?.route.sectionID
+                        }
+                    )
+                }
+
+                ToolbarItemGroup(placement: .primaryAction) {
+                    let folders = corpus.database.userFolders()
+                    let activeSectionID = document.activeTab?.route.sectionID
+                    let memberIDs = activeSectionID.map { corpus.database.bookmarkedFolderIDs(for: $0) } ?? []
+                    let _ = windowUI.studyRefreshToken
+
+                    Menu {
+                        if let activeSectionID {
+                            let isFav = memberIDs.contains(TaxDatabase.favoritesFolderID)
+                            Button {
+                                _ = try? corpus.database.toggleBookmark(
+                                    sectionID: activeSectionID,
+                                    folderID: TaxDatabase.favoritesFolderID,
+                                    anchor: document.activeTab?.route.anchor
+                                )
+                                windowUI.studyRefreshToken &+= 1
+                            } label: {
+                                Label(isFav ? "Remove Favorite" : "Favorite", systemImage: isFav ? "star.slash" : "star")
+                            }
+
+                            if !folders.isEmpty {
+                                Divider()
+                                ForEach(folders) { folder in
+                                    Button {
+                                        _ = try? corpus.database.toggleBookmark(
+                                            sectionID: activeSectionID,
+                                            folderID: folder.id,
+                                            anchor: document.activeTab?.route.anchor
+                                        )
+                                        windowUI.studyRefreshToken &+= 1
+                                    } label: {
+                                        if memberIDs.contains(folder.id) {
+                                            Label(folder.name, systemImage: "checkmark")
+                                        } else {
+                                            Label(folder.name, systemImage: "folder")
+                                        }
+                                    }
+                                }
+                            }
+                            Divider()
+                        }
+                        Button {
+                            windowUI.isShowingNewFolderPrompt = true
+                        } label: {
+                            Label("New Folder…", systemImage: "folder.badge.plus")
+                        }
+                    } label: {
+                        Label("Folders", systemImage: "folder")
+                    }
+                    .disabled(activeSectionID == nil)
+                    .help("Assign section to folders")
+
+                    Button {
+                        showNotesInspector.toggle()
+                    } label: {
+                        Label("Notes Inspector", systemImage: "info.circle")
+                    }
+                    .help("Show/Hide Notes Inspector (⌥⌘N)")
+                }
+            }
+        }
+        .searchable(
+            text: $windowUI.searchQuery,
+            isPresented: $isSearchPresented,
+            placement: .toolbar,
+            prompt: "Search"
+        )
+        .onSubmit(of: .search) {
+            if let first = windowUI.listItems.first {
+                windowUI.selectedSectionID = first.id
+                openRoute(ProvisionRoute(sectionID: first.summary.id, anchor: first.targetAnchor), inNewTab: false)
+                listFocused = true
+            } else if let target = CitationResolver.parse(windowUI.searchQuery) {
+                openCitation(target, disposition: .currentPane)
+            }
         }
         .inspector(isPresented: $showNotesInspector) {
             NotesInspectorView(
@@ -74,29 +181,47 @@ public struct WorkspaceView: View {
             )
             .inspectorColumnWidth(min: 260, ideal: 320, max: 440)
         }
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    showNotesInspector.toggle()
-                } label: {
-                    Label("Notes Inspector", systemImage: "sidebar.right")
-                }
-                .help("Show/Hide Notes Inspector (⌥⌘N)")
-            }
-        }
         .sheet(isPresented: $corpus.isShowingVolumeManager) {
             VolumeManagerSheet(corpus: corpus)
         }
+        .alert("New Folder", isPresented: $windowUI.isShowingNewFolderPrompt) {
+            TextField("Folder Name", text: $newFolderName)
+            Button("Cancel", role: .cancel) {
+                newFolderName = ""
+            }
+            Button("Create") {
+                createFolderAndSelect()
+            }
+        } message: {
+            Text("Organize sections for a class, deal, or research topic.")
+        }
         .focusedSceneValue(\.focusedWindowActions, focusedActions)
         .onChange(of: windowUI.searchFocusRequestToken) { _, _ in
-            windowUI.activeSidebarTab = .search
-            searchFieldFocused = true
+            isSearchPresented = true
+            DispatchQueue.main.async {
+                if let item = NSApp.keyWindow?.toolbar?.items.compactMap({ $0 as? NSSearchToolbarItem }).first {
+                    item.beginSearchInteraction()
+                }
+            }
         }
         .onChange(of: windowUI.searchQuery) { _, _ in
-            windowUI.updateSearch(using: corpus.database)
+            windowUI.reloadList(using: corpus.database)
         }
-        .onChange(of: windowUI.searchScope) { _, _ in
-            windowUI.updateSearch(using: corpus.database)
+        .onChange(of: windowUI.sidebarSelection) { _, _ in
+            windowUI.reloadList(using: corpus.database)
+        }
+        .onChange(of: windowUI.favoritesOnly) { _, _ in
+            windowUI.reloadList(using: corpus.database)
+        }
+        .onChange(of: windowUI.studyRefreshToken) { _, _ in
+            windowUI.reloadList(using: corpus.database)
+        }
+        .onChange(of: windowUI.selectedSectionID) { _, newID in
+            guard let newID else { return }
+            if document.activeTab?.route.sectionID != newID {
+                let item = windowUI.listItems.first(where: { $0.id == newID })
+                openRoute(ProvisionRoute(sectionID: newID, anchor: item?.targetAnchor), inNewTab: false)
+            }
         }
         .onOpenURL { url in
             guard url.scheme == "taxlaw" else { return }
@@ -117,21 +242,32 @@ public struct WorkspaceView: View {
                 openRoute(route, inNewTab: false)
             }
             await corpus.bootstrapIfNeeded()
+            windowUI.reloadList(using: corpus.database)
 
             if let pending = NavigationBridge.shared.pendingRoute {
                 NavigationBridge.shared.pendingRoute = nil
                 openRoute(pending, inNewTab: false)
-            } else if document.tabs.isEmpty {
-                if let last = corpus.database.recentHistory(limit: 1).first {
-                    openRoute(ProvisionRoute(sectionID: last.summary.id, anchor: last.anchor), inNewTab: false)
-                } else if let sec1 = corpus.database.resolve(CitationTarget(corpus: .irc, sectionNumber: "1")) {
-                    openRoute(ProvisionRoute(sectionID: sec1.id), inNewTab: false)
-                }
             }
         }
     }
 
     // MARK: - Actions
+
+    private func createFolderAndSelect() {
+        let trimmed = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        newFolderName = ""
+        guard !trimmed.isEmpty else { return }
+        if let created = try? corpus.database.createBookmarkFolder(name: trimmed) {
+            if let activeID = document.activeTab?.route.sectionID {
+                _ = try? corpus.database.toggleBookmark(
+                    sectionID: activeID,
+                    folderID: created.id,
+                    anchor: document.activeTab?.route.anchor
+                )
+            }
+            windowUI.studyRefreshToken &+= 1
+        }
+    }
 
     private var focusedActions: FocusedWindowActions {
         let activeRoute = document.activeTab?.route
@@ -149,9 +285,11 @@ public struct WorkspaceView: View {
             toggleSplitPane: { toggleSplitPane() },
             goBack: {
                 document.goBackInActiveTab { corpus.title(forSectionID: $0) }
+                windowUI.selectedSectionID = document.activeTab?.route.sectionID
             },
             goForward: {
                 document.goForwardInActiveTab { corpus.title(forSectionID: $0) }
+                windowUI.selectedSectionID = document.activeTab?.route.sectionID
             },
             toggleNotes: {
                 showNotesInspector.toggle()
@@ -159,11 +297,12 @@ public struct WorkspaceView: View {
             togglePin: {
                 guard let route = activeRoute else { return }
                 document.togglePin(route)
-                let db = corpus.database
-                if let folderID = db.bookmarkFolders().first?.id {
-                    _ = try? db.toggleBookmark(sectionID: route.sectionID, folderID: folderID, anchor: route.anchor)
-                    windowUI.studyRefreshToken &+= 1
-                }
+                _ = try? corpus.database.toggleBookmark(
+                    sectionID: route.sectionID,
+                    folderID: TaxDatabase.favoritesFolderID,
+                    anchor: route.anchor
+                )
+                windowUI.studyRefreshToken &+= 1
             },
             previousSection: {
                 if let prev = adjacent.previous {
@@ -203,6 +342,9 @@ public struct WorkspaceView: View {
     public func openRoute(_ route: ProvisionRoute, inNewTab: Bool = false) {
         let title = corpus.title(forSectionID: route.sectionID)
         document.open(route, title: title, inNewTab: inNewTab)
+        if windowUI.selectedSectionID != route.sectionID {
+            windowUI.selectedSectionID = route.sectionID
+        }
         corpus.database.recordHistoryVisit(sectionID: route.sectionID, anchor: route.anchor)
         windowUI.studyRefreshToken &+= 1
     }
@@ -221,9 +363,8 @@ public struct WorkspaceView: View {
             }
             return route
         } else {
-            windowUI.activeSidebarTab = .search
+            isSearchPresented = true
             windowUI.searchQuery = target.sectionNumber
-            searchFieldFocused = true
             return nil
         }
     }

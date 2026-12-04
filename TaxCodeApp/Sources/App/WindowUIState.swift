@@ -3,13 +3,22 @@ import Observation
 import SwiftUI
 import TaxData
 
-public enum SidebarTab: String, CaseIterable, Identifiable, Hashable, Sendable {
-    case search = "Search"
-    case browse = "Browse"
-    case pinboards = "Pinboards"
-    case history = "History"
+public enum SidebarSelection: Hashable, Sendable {
+    case all
+    case folder(String)
+}
 
-    public var id: String { rawValue }
+public struct ProvisionListItem: Identifiable, Hashable, Sendable {
+    public var id: String { summary.id }
+    public var summary: SectionSummary
+    public var snippet: String?
+    public var targetAnchor: String?
+
+    public init(summary: SectionSummary, snippet: String? = nil, targetAnchor: String? = nil) {
+        self.summary = summary
+        self.snippet = snippet
+        self.targetAnchor = targetAnchor
+    }
 }
 
 public enum ViewVisibilityKey {
@@ -19,8 +28,6 @@ public enum ViewVisibilityKey {
     public static let showSubsectionJumpBar = "view.showSubsectionJumpBar"
     public static let showSectionGutter = "view.showSectionGutter"
     public static let showHistoryNotes = "view.showHistoryNotes"
-    public static let showSidebarFooter = "view.showSidebarFooter"
-    public static let showSearchScope = "view.showSearchScope"
     public static let showNotesInspector = "view.showNotesInspector"
 }
 
@@ -28,28 +35,76 @@ public enum ViewVisibilityKey {
 @Observable
 public final class WindowUIState {
     public let id = UUID()
-    public var activeSidebarTab: SidebarTab = .search
+    public var sidebarSelection: SidebarSelection = .all
+    public var selectedSectionID: String? = nil
+    public var favoritesOnly: Bool = false
     public var searchQuery: String = ""
-    public var searchScope: SearchScope = .all
-    public var searchHits: [SearchHit] = []
-    public var browseScope: CitationTarget.CorpusKind = .irc
+    public var listItems: [ProvisionListItem] = []
     public var searchFocusRequestToken: Int = 0
     public var studyRefreshToken: Int = 0
+    public var isShowingNewFolderPrompt: Bool = false
 
     public init() {}
 
     public func requestSearchFocus() {
-        activeSidebarTab = .search
         searchFocusRequestToken &+= 1
     }
 
-    public func updateSearch(using database: TaxDatabase) {
+    public var isSearching: Bool {
+        !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public func scopeTitle(folders: [BookmarkFolder]) -> String {
+        switch sidebarSelection {
+        case .all:
+            return "All"
+        case .folder(let folderID):
+            return folders.first(where: { $0.id == folderID })?.name ?? "Folder"
+        }
+    }
+
+    public func reloadList(using database: TaxDatabase) {
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            searchHits = []
+
+        let folderID: String? = switch sidebarSelection {
+        case .all: nil
+        case .folder(let id): id
+        }
+
+        if !trimmed.isEmpty {
+            let hits = database.scopedSearch(
+                trimmed,
+                subtitleLetter: nil,
+                folderID: folderID,
+                favoritesOnly: favoritesOnly,
+                limit: 150
+            )
+            listItems = hits.map {
+                ProvisionListItem(
+                    summary: $0.summary,
+                    snippet: $0.snippet,
+                    targetAnchor: $0.targetAnchor
+                )
+            }
             return
         }
-        searchHits = database.search(trimmed, scope: searchScope, limit: 100)
+
+        if let folderID {
+            let entries = database.bookmarks(inFolder: folderID)
+            var seen = Set<String>()
+            let favSet = favoritesOnly ? database.favoriteSectionIDs() : nil
+            var items: [ProvisionListItem] = []
+            for entry in entries {
+                if let favSet, !favSet.contains(entry.summary.id) { continue }
+                if seen.insert(entry.summary.id).inserted {
+                    items.append(ProvisionListItem(summary: entry.summary, snippet: nil, targetAnchor: entry.anchor))
+                }
+            }
+            listItems = items
+        } else {
+            let summaries = database.sections(inSubtitle: nil, favoritesOnly: favoritesOnly)
+            listItems = summaries.map { ProvisionListItem(summary: $0) }
+        }
     }
 }
 

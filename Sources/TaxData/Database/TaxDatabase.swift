@@ -387,4 +387,158 @@ extension TaxDatabase {
         guard !clauses.isEmpty else { return nil }
         return clauses.joined(separator: " ")
     }
+
+    // MARK: - Subtitles & Scoped Queries
+
+    public func subtitles() -> [SubtitleInfo] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let prefixStmt = try? prepareUnlocked("""
+            SELECT substr(breadcrumb, 1, instr(breadcrumb || ' ›', ' ›') - 1) AS top_crumb
+            FROM sections
+            WHERE corpus = 'IRC' AND breadcrumb LIKE 'Subtitle %'
+            GROUP BY top_crumb
+            ORDER BY MIN(sort_order) ASC;
+        """) else { return [] }
+        defer { sqlite3_finalize(prefixStmt) }
+
+        var rawTitles: [String] = []
+        while sqlite3_step(prefixStmt) == SQLITE_ROW {
+            rawTitles.append(columnString(prefixStmt, 0))
+        }
+
+        var results: [SubtitleInfo] = []
+        let countSQL = """
+            SELECT COUNT(*) FROM sections
+            WHERE (corpus = 'IRC' AND breadcrumb LIKE ?)
+               OR (corpus = 'CFR' AND parent_irc IN (
+                    SELECT number FROM sections WHERE corpus = 'IRC' AND breadcrumb LIKE ?
+               ));
+        """
+        guard let countStmt = try? prepareUnlocked(countSQL) else { return [] }
+        defer { sqlite3_finalize(countStmt) }
+
+        for fullTitle in rawTitles {
+            guard let letter = Self.extractSubtitleLetter(from: fullTitle) else { continue }
+            let pattern = "Subtitle \(letter)%"
+            sqlite3_reset(countStmt)
+            bindText(countStmt, 1, pattern)
+            bindText(countStmt, 2, pattern)
+            let count = sqlite3_step(countStmt) == SQLITE_ROW ? Int(sqlite3_column_int64(countStmt, 0)) : 0
+            results.append(SubtitleInfo(
+                letter: letter,
+                shortTitle: "Subtitle \(letter)",
+                fullTitle: fullTitle,
+                sectionCount: count
+            ))
+        }
+        return results
+    }
+
+    public func sections(inSubtitle letter: String?, favoritesOnly: Bool = false) -> [SectionSummary] {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var clauses: [String] = []
+        var bindPattern: String? = nil
+
+        if let letter, !letter.isEmpty {
+            clauses.append("""
+                ((corpus = 'IRC' AND breadcrumb LIKE ?)
+                 OR (corpus = 'CFR' AND parent_irc IN (
+                     SELECT number FROM sections WHERE corpus = 'IRC' AND breadcrumb LIKE ?
+                 )))
+                """)
+            bindPattern = "Subtitle \(letter)%"
+        }
+
+        if favoritesOnly {
+            clauses.append("id IN (SELECT DISTINCT section_id FROM bookmarks WHERE folder_id = 'general')")
+        }
+
+        let whereSQL = clauses.isEmpty ? "" : "WHERE " + clauses.joined(separator: " AND ")
+        let sql = """
+            SELECT id, source_id, corpus, number, display_title, heading, breadcrumb, parent_irc, substr(body_text, 1, 320), sort_order
+            FROM sections
+            \(whereSQL)
+            ORDER BY CASE corpus WHEN 'IRC' THEN 0 ELSE 1 END, sort_order ASC;
+            """
+        guard let stmt = try? prepareUnlocked(sql) else { return [] }
+        defer { sqlite3_finalize(stmt) }
+
+        if let bindPattern {
+            bindText(stmt, 1, bindPattern)
+            bindText(stmt, 2, bindPattern)
+        }
+
+        var out: [SectionSummary] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append(readSummaryRow(stmt))
+        }
+        return out
+    }
+
+    public func sectionIDs(inSubtitle letter: String) -> Set<String> {
+        lock.lock()
+        defer { lock.unlock() }
+        let sql = """
+            SELECT id FROM sections
+            WHERE (corpus = 'IRC' AND breadcrumb LIKE ?)
+               OR (corpus = 'CFR' AND parent_irc IN (
+                    SELECT number FROM sections WHERE corpus = 'IRC' AND breadcrumb LIKE ?
+               ));
+            """
+        guard let stmt = try? prepareUnlocked(sql) else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        let pattern = "Subtitle \(letter)%"
+        bindText(stmt, 1, pattern)
+        bindText(stmt, 2, pattern)
+
+        var ids = Set<String>()
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            ids.insert(columnString(stmt, 0))
+        }
+        return ids
+    }
+
+    public func scopedSearch(
+        _ rawQuery: String,
+        subtitleLetter: String? = nil,
+        folderID: String? = nil,
+        favoritesOnly: Bool = false,
+        limit: Int = 150
+    ) -> [SearchHit] {
+        let needsFilter = (subtitleLetter != nil) || (folderID != nil) || favoritesOnly
+        let rawHits = search(rawQuery, scope: .all, limit: needsFilter ? max(limit, 500) : limit)
+        guard needsFilter else { return Array(rawHits.prefix(limit)) }
+
+        var allowedIDs: Set<String>? = nil
+        if let subtitleLetter {
+            allowedIDs = sectionIDs(inSubtitle: subtitleLetter)
+        }
+        if let folderID {
+            let folderSet = bookmarkedSectionIDs(inFolder: folderID)
+            allowedIDs = allowedIDs.map { $0.intersection(folderSet) } ?? folderSet
+        }
+        if favoritesOnly {
+            let favSet = favoriteSectionIDs()
+            allowedIDs = allowedIDs.map { $0.intersection(favSet) } ?? favSet
+        }
+
+        guard let allowedIDs else { return Array(rawHits.prefix(limit)) }
+        var filtered: [SearchHit] = []
+        filtered.reserveCapacity(min(limit, rawHits.count))
+        for hit in rawHits where allowedIDs.contains(hit.summary.id) {
+            filtered.append(hit)
+            if filtered.count >= limit { break }
+        }
+        return filtered
+    }
+
+    private static func extractSubtitleLetter(from title: String) -> String? {
+        guard title.hasPrefix("Subtitle ") else { return nil }
+        let rest = title.dropFirst("Subtitle ".count)
+        guard let first = rest.first, first.isLetter else { return nil }
+        return String(first).uppercased()
+    }
 }

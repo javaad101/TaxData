@@ -14,12 +14,7 @@ extension TaxDatabase {
         guard existingCount == 0 else { return }
 
         let defaults: [(String, String, String, Int)] = [
-            ("general", "Starred Provisions", "star.fill", 0),
-            ("corp610", "Corporate Tax (610)", "building.2.fill", 1),
-            ("part620", "Partnership Tax (620)", "person.2.fill", 2),
-            ("fed640", "Federal Income Tax (640)", "dollarsign.circle.fill", 3),
-            ("intl670", "International Tax (670)", "globe.americas.fill", 4),
-            ("proc675", "IRS Practice & Proc (675)", "checkmark.shield.fill", 5),
+            ("general", "Starred Provisions", "star", 0),
         ]
 
         let insert = try prepareUnlocked("""
@@ -39,6 +34,48 @@ extension TaxDatabase {
     }
 
     // MARK: - Course Pinboards & Bookmarks
+
+    public static let favoritesFolderID = "general"
+    public static let legacySeededFolderIDs: Set<String> = [
+        "general", "corp610", "part620", "fed640", "intl670", "proc675"
+    ]
+
+    public func userFolders() -> [BookmarkFolder] {
+        bookmarkFolders().filter { !Self.legacySeededFolderIDs.contains($0.id) }
+    }
+
+    public func folderSectionCounts() -> [String: Int] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let stmt = try? prepareUnlocked("""
+            SELECT folder_id, COUNT(DISTINCT section_id) FROM bookmarks GROUP BY folder_id;
+        """) else { return [:] }
+        defer { sqlite3_finalize(stmt) }
+        var counts: [String: Int] = [:]
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            counts[columnString(stmt, 0)] = Int(sqlite3_column_int64(stmt, 1))
+        }
+        return counts
+    }
+
+    public func favoriteSectionIDs() -> Set<String> {
+        bookmarkedSectionIDs(inFolder: Self.favoritesFolderID)
+    }
+
+    public func bookmarkedSectionIDs(inFolder folderID: String) -> Set<String> {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let stmt = try? prepareUnlocked("""
+            SELECT DISTINCT section_id FROM bookmarks WHERE folder_id = ?;
+        """) else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, folderID)
+        var ids = Set<String>()
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            ids.insert(columnString(stmt, 0))
+        }
+        return ids
+    }
 
     public func bookmarkFolders() -> [BookmarkFolder] {
         lock.lock()
@@ -61,7 +98,7 @@ extension TaxDatabase {
     }
 
     @discardableResult
-    public func createBookmarkFolder(name: String, icon: String = "folder.fill") throws -> BookmarkFolder {
+    public func createBookmarkFolder(name: String, icon: String = "folder") throws -> BookmarkFolder {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let id = "custom-" + UUID().uuidString.lowercased()
         lock.lock()

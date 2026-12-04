@@ -121,6 +121,21 @@ public struct HierarchyGroup: Sendable, Hashable, Identifiable {
     }
 }
 
+public struct SubtitleInfo: Sendable, Hashable, Identifiable {
+    public var id: String { letter }
+    public var letter: String
+    public var shortTitle: String
+    public var fullTitle: String
+    public var sectionCount: Int
+
+    public init(letter: String, shortTitle: String, fullTitle: String, sectionCount: Int) {
+        self.letter = letter
+        self.shortTitle = shortTitle
+        self.fullTitle = fullTitle
+        self.sectionCount = sectionCount
+    }
+}
+
 // MARK: - Study, Pinboard & History Models
 
 public struct BookmarkFolder: Sendable, Hashable, Codable, Identifiable {
