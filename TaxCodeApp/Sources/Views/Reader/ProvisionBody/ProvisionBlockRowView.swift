@@ -10,6 +10,8 @@ struct ProvisionBlockRowView: View {
     let onPopOutCitation: (CitationTarget) -> Void
 
     var body: some View {
+        let inlineLabel = (!showGutter ? block.gutterLabel : nil)
+
         HStack(alignment: .top, spacing: 0) {
             if showGutter {
                 HStack(spacing: 0) {
@@ -30,21 +32,47 @@ struct ProvisionBlockRowView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 if let heading = block.heading {
-                    Text(heading)
-                        .font(.system(size: fontSize + 1, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .textSelection(.enabled)
-                        .padding(.leading, 5)
-                        .padding(.top, 4)
+                    Group {
+                        if let inlineLabel {
+                            Text("\(inlineLabel) ")
+                                .foregroundStyle(.secondary)
+                            + Text(heading)
+                                .foregroundStyle(.primary)
+                        } else {
+                            Text(heading)
+                                .foregroundStyle(.primary)
+                        }
+                    }
+                    .font(.system(size: fontSize + 1, weight: .semibold))
+                    .textSelection(.enabled)
+                    .padding(.leading, 5)
+                    .padding(.top, 4)
                 }
 
                 switch block.content {
                 case .none:
-                    EmptyView()
+                    if block.heading == nil, let inlineLabel {
+                        Text(inlineLabel)
+                            .font(.system(size: fontSize, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .padding(.leading, 5)
+                            .padding(.top, 4)
+                    }
 
                 case .textBlock(let defaultAttributed, let citations, let isExtract):
+                    let effectiveText: AttributedString = {
+                        guard block.heading == nil, let inlineLabel else {
+                            return defaultAttributed
+                        }
+                        var prefix = AttributedString("\(inlineLabel) ")
+                        prefix.inlinePresentationIntent = .stronglyEmphasized
+                        prefix.append(defaultAttributed)
+                        return prefix
+                    }()
+
                     SelectableStatutoryTextView(
-                        attributedText: defaultAttributed,
+                        attributedText: effectiveText,
                         fontSize: fontSize,
                         citations: citations,
                         onOpenCitation: onOpenCitation,
@@ -58,6 +86,12 @@ struct ProvisionBlockRowView: View {
                     )
 
                 case .table(let node):
+                    if block.heading == nil, let inlineLabel {
+                        Text(inlineLabel)
+                            .font(.system(size: fontSize, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, 5)
+                    }
                     StatutoryTableView(tableNode: node)
                         .padding(.leading, 5)
                         .padding(.vertical, 4)

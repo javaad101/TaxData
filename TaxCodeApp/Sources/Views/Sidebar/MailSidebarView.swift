@@ -5,7 +5,12 @@ struct MailSidebarView: View {
     let corpus: CorpusController
     @Binding var selection: SidebarSelection
     let refreshToken: Int
+    let onCreateFolder: () -> Void
+    let onRenameFolder: (BookmarkFolder) -> Void
+    let onReorderFolders: ([String]) -> Void
     let onDeleteFolder: (String) -> Void
+
+    @State private var isHoveringFoldersHeader: Bool = false
 
     var body: some View {
         let _ = refreshToken
@@ -28,7 +33,7 @@ struct MailSidebarView: View {
             }
             .tag(SidebarSelection.all)
 
-            Section("Folders") {
+            Section {
                 ForEach(folders) { folder in
                     let count = counts[folder.id] ?? 0
                     HStack {
@@ -43,10 +48,37 @@ struct MailSidebarView: View {
                     }
                     .tag(SidebarSelection.folder(folder.id))
                     .contextMenu {
+                        Button("Rename Folder…") {
+                            onRenameFolder(folder)
+                        }
+                        Divider()
                         Button("Delete Folder", role: .destructive) {
                             onDeleteFolder(folder.id)
                         }
                     }
+                }
+                .onMove { source, destination in
+                    var orderedIDs = folders.map(\.id)
+                    orderedIDs.move(fromOffsets: source, toOffset: destination)
+                    onReorderFolders(orderedIDs)
+                }
+            } header: {
+                HStack(spacing: 4) {
+                    Text("Folders")
+                    Spacer(minLength: 4)
+                    if isHoveringFoldersHeader {
+                        Button(action: onCreateFolder) {
+                            Image(systemName: "plus")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("New Folder (⇧⌘N)")
+                    }
+                }
+                .contentShape(Rectangle())
+                .onHover { hovering in
+                    isHoveringFoldersHeader = hovering
                 }
             }
         }

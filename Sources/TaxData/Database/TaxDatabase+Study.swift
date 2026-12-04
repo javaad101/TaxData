@@ -135,6 +135,38 @@ extension TaxDatabase {
         try stepDoneUnlocked(delF)
     }
 
+    public func renameBookmarkFolder(id: String, to newName: String) throws {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        let stmt = try prepareUnlocked("UPDATE bookmark_folders SET name = ? WHERE id = ?;")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, trimmed)
+        bindText(stmt, 2, id)
+        try stepDoneUnlocked(stmt)
+    }
+
+    public func reorderBookmarkFolders(orderedIDs: [String]) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try executeUnlocked("BEGIN IMMEDIATE TRANSACTION;")
+        do {
+            let stmt = try prepareUnlocked("UPDATE bookmark_folders SET sort_order = ? WHERE id = ?;")
+            defer { sqlite3_finalize(stmt) }
+            for (idx, id) in orderedIDs.enumerated() {
+                sqlite3_reset(stmt)
+                sqlite3_bind_int64(stmt, 1, sqlite3_int64(10 + idx))
+                bindText(stmt, 2, id)
+                try stepDoneUnlocked(stmt)
+            }
+            try executeUnlocked("COMMIT;")
+        } catch {
+            try? executeUnlocked("ROLLBACK;")
+            throw error
+        }
+    }
+
     public func bookmarkedFolderIDs(for sectionID: String) -> Set<String> {
         lock.lock()
         defer { lock.unlock() }

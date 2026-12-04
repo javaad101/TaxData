@@ -15,7 +15,7 @@ struct ProvisionListColumnView: View {
         let folders = corpus.database.userFolders()
         let scopeTitle = windowUI.scopeTitle(folders: folders)
         let count = windowUI.listItems.count
-        let favSuffix = windowUI.favoritesOnly ? " · Favorites" : ""
+        let favSuffix = windowUI.favoritesOnly ? " · Flagged" : ""
         let subtitle: String = if windowUI.isSearching {
             "\(scopeTitle) — \(count) \(count == 1 ? "result" : "results")\(favSuffix)"
         } else {
@@ -25,13 +25,13 @@ struct ProvisionListColumnView: View {
         Group {
             if windowUI.listItems.isEmpty {
                 if windowUI.isSearching {
-                    ContentUnavailableView.search(text: windowUI.searchQuery)
+                    ContentUnavailableView.search(text: windowUI.submittedSearchQuery)
                 } else {
                     ContentUnavailableView(
-                        windowUI.favoritesOnly ? "No Favorite Sections" : "No Sections",
-                        systemImage: windowUI.favoritesOnly ? "star" : "folder",
+                        windowUI.favoritesOnly ? "No Flagged Sections" : "No Sections",
+                        systemImage: windowUI.favoritesOnly ? "flag" : "folder",
                         description: Text(windowUI.favoritesOnly
-                            ? "Turn off the Favorites filter or star a section from the Folders menu."
+                            ? "Turn off the Flag filter or flag a section from the toolbar."
                             : "Add sections to this folder using the Folders menu in the toolbar.")
                     )
                 }
@@ -56,8 +56,8 @@ struct ProvisionListColumnView: View {
                                 onToggleFolderMembership(item.summary.id, TaxDatabase.favoritesFolderID)
                             } label: {
                                 Label(
-                                    memberFolderIDs.contains(TaxDatabase.favoritesFolderID) ? "Remove Favorite" : "Add to Favorites",
-                                    systemImage: memberFolderIDs.contains(TaxDatabase.favoritesFolderID) ? "star.slash" : "star"
+                                    memberFolderIDs.contains(TaxDatabase.favoritesFolderID) ? "Remove Flag" : "Flag",
+                                    systemImage: memberFolderIDs.contains(TaxDatabase.favoritesFolderID) ? "flag.slash" : "flag"
                                 )
                             }
                             if !folders.isEmpty {
@@ -96,13 +96,13 @@ struct ProvisionListColumnView: View {
                     windowUI.favoritesOnly.toggle()
                 } label: {
                     Label(
-                        "Filter Favorites",
+                        "Filter Flagged",
                         systemImage: windowUI.favoritesOnly
                             ? "line.3.horizontal.decrease.circle.fill"
                             : "line.3.horizontal.decrease"
                     )
                 }
-                .help(windowUI.favoritesOnly ? "Showing Favorites Only" : "Filter to Starred Provisions")
+                .help(windowUI.favoritesOnly ? "Showing Flagged Only" : "Filter Flagged Sections")
             }
         }
     }

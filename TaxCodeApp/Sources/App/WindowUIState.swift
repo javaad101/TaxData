@@ -28,7 +28,6 @@ public enum ViewVisibilityKey {
     public static let showSubsectionJumpBar = "view.showSubsectionJumpBar"
     public static let showSectionGutter = "view.showSectionGutter"
     public static let showHistoryNotes = "view.showHistoryNotes"
-    public static let showNotesInspector = "view.showNotesInspector"
 }
 
 @MainActor
@@ -39,19 +38,15 @@ public final class WindowUIState {
     public var selectedSectionID: String? = nil
     public var favoritesOnly: Bool = false
     public var searchQuery: String = ""
+    public var submittedSearchQuery: String = ""
     public var listItems: [ProvisionListItem] = []
-    public var searchFocusRequestToken: Int = 0
     public var studyRefreshToken: Int = 0
     public var isShowingNewFolderPrompt: Bool = false
 
     public init() {}
 
-    public func requestSearchFocus() {
-        searchFocusRequestToken &+= 1
-    }
-
     public var isSearching: Bool {
-        !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !submittedSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public func scopeTitle(folders: [BookmarkFolder]) -> String {
@@ -64,7 +59,7 @@ public final class WindowUIState {
     }
 
     public func reloadList(using database: TaxDatabase) {
-        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = submittedSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let folderID: String? = switch sidebarSelection {
         case .all: nil
@@ -109,12 +104,11 @@ public final class WindowUIState {
 }
 
 public struct FocusedWindowActions {
-    public var focusSearch: @MainActor () -> Void
+    public var newFolder: @MainActor () -> Void
     public var newTab: @MainActor () -> Void
     public var toggleSplitPane: @MainActor () -> Void
     public var goBack: @MainActor () -> Void
     public var goForward: @MainActor () -> Void
-    public var toggleNotes: @MainActor () -> Void
     public var togglePin: @MainActor () -> Void
     public var previousSection: @MainActor () -> Void
     public var nextSection: @MainActor () -> Void

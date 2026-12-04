@@ -1,4 +1,5 @@
 import AppIntents
+import AppKit
 import SwiftUI
 import TaxData
 
@@ -14,7 +15,6 @@ struct TaxCodeApp: App {
     @AppStorage(ViewVisibilityKey.showSubsectionJumpBar) private var showSubsectionJumpBar: Bool = false
     @AppStorage(ViewVisibilityKey.showSectionGutter) private var showSectionGutter: Bool = false
     @AppStorage(ViewVisibilityKey.showHistoryNotes) private var showHistoryNotes: Bool = false
-    @AppStorage(ViewVisibilityKey.showNotesInspector) private var showNotesInspector: Bool = false
 
     init() {
         TaxLawShortcuts.updateAppShortcutParameters()
@@ -30,9 +30,22 @@ struct TaxCodeApp: App {
         .commands {
             CommandGroup(after: .textEditing) {
                 Button("Find…") {
-                    windowActions?.focusSearch()
+                    if let item = NSApp.keyWindow?.toolbar?.items.compactMap({ $0 as? NSSearchToolbarItem }).first {
+                        if item.searchField.window != nil {
+                            NSApp.keyWindow?.makeFirstResponder(item.searchField)
+                        } else {
+                            item.beginSearchInteraction()
+                        }
+                    }
                 }
                 .keyboardShortcut("f", modifiers: .command)
+            }
+
+            CommandGroup(after: .newItem) {
+                Button("New Folder…") {
+                    windowActions?.newFolder()
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
                 .disabled(windowActions == nil)
             }
 
@@ -44,7 +57,6 @@ struct TaxCodeApp: App {
                 Toggle("Subsection Jump Bar", isOn: $showSubsectionJumpBar)
                 Toggle("Subsection Gutter", isOn: $showSectionGutter)
                 Toggle("History & Statutory Notes", isOn: $showHistoryNotes)
-                Toggle("Notes Inspector", isOn: $showNotesInspector)
 
                 Divider()
                 Button("Show All Panels") {
@@ -72,13 +84,7 @@ struct TaxCodeApp: App {
             }
 
             CommandMenu("Section") {
-                Button("Show/Hide Notes") {
-                    windowActions?.toggleNotes()
-                }
-                .keyboardShortcut("n", modifiers: [.command, .option])
-                .disabled(!(windowActions?.canToggleSectionActions ?? false))
-
-                Button(windowActions?.isCurrentPinned == true ? "Unpin Section" : "Pin Section") {
+                Button(windowActions?.isCurrentPinned == true ? "Unflag Section" : "Flag Section") {
                     windowActions?.togglePin()
                 }
                 .keyboardShortcut("p", modifiers: [.command, .option])
@@ -108,14 +114,6 @@ struct TaxCodeApp: App {
             }
 
             CommandMenu("Navigate") {
-                Button("Search") {
-                    windowActions?.focusSearch()
-                }
-                .keyboardShortcut("k", modifiers: .command)
-                .disabled(windowActions == nil)
-
-                Divider()
-
                 Button("New Tab") {
                     windowActions?.newTab()
                 }
@@ -166,6 +164,5 @@ struct TaxCodeApp: App {
         showSubsectionJumpBar = visible
         showSectionGutter = visible
         showHistoryNotes = visible
-        showNotesInspector = visible
     }
 }
