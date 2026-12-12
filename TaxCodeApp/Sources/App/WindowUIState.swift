@@ -61,7 +61,8 @@ public enum ViewVisibilityKey {
     public static let showTabBar = "view.showTabBar"
     public static let showSectionToolbar = "view.showSectionToolbar"
     public static let showRelatedRegs = "view.showRelatedRegs"
-    public static let showSubsectionJumpBar = "view.showSubsectionJumpBar"
+    public static let showJumpBar = "view.showJumpBar"
+    public static let showNestingHighlights = "view.showNestingHighlights"
     public static let showSectionGutter = "view.showSectionGutter"
     public static let showHistoryNotes = "view.showHistoryNotes"
 }
@@ -230,6 +231,14 @@ public struct FocusedWindowActions {
     public var canGoNextSection: Bool
 }
 
+public struct FocusedReaderActions {
+    public var openFindInSection: @MainActor () -> Void
+    public var findNext: @MainActor () -> Void
+    public var findPrevious: @MainActor () -> Void
+    public var canStepMatches: Bool
+}
+
 public extension FocusedValues {
     @Entry var focusedWindowActions: FocusedWindowActions? = nil
+    @Entry var focusedReaderActions: FocusedReaderActions? = nil
 }

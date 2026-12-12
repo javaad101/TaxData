@@ -9,6 +9,32 @@
 import Foundation
 import TaxData
 
+/// Represents one active statutory or regulatory nesting level (e.g. `(a)` -> `(1)` -> `(A)` -> `(i)`).
+struct ScopeFrame: Hashable, Sendable {
+    let depth: Int          // 1-based nesting level
+    let anchorPath: String  // e.g. "a", "a/1", "a/1/A"
+    let designator: String  // e.g. "(a)", "(1)", "(A)"
+    let heading: String?
+    let kind: String        // e.g. "subsection", "paragraph", "cfr-level-1"
+}
+
+/// Hierarchical outline node used by the Xcode-style jump bar.
+struct JumpOutlineNode: Identifiable, Hashable, Sendable {
+    let id: String          // block.id of the first block in this scope
+    let anchorPath: String
+    let depth: Int
+    let designator: String
+    let heading: String?
+    var children: [JumpOutlineNode]
+
+    var displayTitle: String {
+        if let heading, !heading.isEmpty {
+            return "\(designator) \(heading)"
+        }
+        return designator
+    }
+}
+
 /// A single flat, gutter-aligned reading/editing unit:
 /// - `gutterLabel`: Minimized designator shown in the delineated left gutter (e.g., `"(a)"`, `"(1)"`, `"(i)"`).
 /// - `heading`: Clean plain-string heading rendered in its own standalone `Text` view.
@@ -25,7 +51,11 @@ struct RenderedProvisionBlock: Identifiable, Sendable {
     let anchorPath: String?
     let gutterLabel: String?
     let heading: String?
+    let plainBody: String
     let plainTextLowercased: String
+    let scopeChain: [ScopeFrame]
+    var openedScopeDepths: Set<Int>
+    var closedScopeDepths: Set<Int>
     let content: ContentKind
 }
 
@@ -45,6 +75,7 @@ enum ProvisionBlockCompiler {
         blocks.reserveCapacity(64)
         var usedIDs = Set<String>()
         var serial = 0
+        var cfrScopeStack: [ScopeFrame] = []
 
         func makeIDs(preferredAnchor: String?) -> (viewID: String, storageKey: String) {
             serial += 1
@@ -97,6 +128,7 @@ enum ProvisionBlockCompiler {
             anchorPrefix: String,
             gutter: String?,
             heading: String?,
+            scopeChain: [ScopeFrame],
             inExtract: Bool
         ) {
             var segments: [ProseOrTable] = []
@@ -124,7 +156,11 @@ enum ProvisionBlockCompiler {
                         anchorPath: anchorPrefix.isEmpty ? nil : anchorPrefix,
                         gutterLabel: g,
                         heading: h,
+                        plainBody: plain,
                         plainTextLowercased: combinedPlain,
+                        scopeChain: scopeChain,
+                        openedScopeDepths: [],
+                        closedScopeDepths: [],
                         content: plain.isEmpty ? .none : .textBlock(defaultAttributed: attr, citations: cites, isExtract: inExtract)
                     ))
                     usedLeadingMeta = true
@@ -139,7 +175,11 @@ enum ProvisionBlockCompiler {
                             anchorPath: anchorPrefix.isEmpty ? nil : anchorPrefix,
                             gutterLabel: gutter,
                             heading: heading,
+                            plainBody: "",
                             plainTextLowercased: combinedPlain,
+                            scopeChain: scopeChain,
+                            openedScopeDepths: [],
+                            closedScopeDepths: [],
                             content: .none
                         ))
                         usedLeadingMeta = true
@@ -151,7 +191,11 @@ enum ProvisionBlockCompiler {
                         anchorPath: anchorPrefix.isEmpty ? nil : anchorPrefix,
                         gutterLabel: nil,
                         heading: nil,
+                        plainBody: "",
                         plainTextLowercased: tableNode.normalizedText.lowercased(),
+                        scopeChain: scopeChain,
+                        openedScopeDepths: [],
+                        closedScopeDepths: [],
                         content: .table(node: tableNode)
                     ))
                 }
@@ -166,13 +210,17 @@ enum ProvisionBlockCompiler {
                     anchorPath: anchorPrefix.isEmpty ? nil : anchorPrefix,
                     gutterLabel: gutter,
                     heading: heading,
+                    plainBody: "",
                     plainTextLowercased: combinedPlain,
+                    scopeChain: scopeChain,
+                    openedScopeDepths: [],
+                    closedScopeDepths: [],
                     content: .none
                 ))
             }
         }
 
-        func emitUSLMOrGenericChildren(of node: DocumentNode, anchorPrefix: String, inExtract: Bool) {
+        func emitUSLMOrGenericChildren(of node: DocumentNode, anchorPrefix: String, scopeChain: [ScopeFrame], inExtract: Bool) {
             let children = node.elements.filter { !skippedKeys.contains($0.key) }
             var index = 0
 
@@ -180,7 +228,7 @@ enum ProvisionBlockCompiler {
                 let elem = children[index]
 
                 if Provision.structuralKeys.contains(elem.key) {
-                    emitStructuralNode(elem, anchorPrefix: anchorPrefix, inExtract: inExtract)
+                    emitStructuralNode(elem, anchorPrefix: anchorPrefix, scopeChain: scopeChain, inExtract: inExtract)
                     index += 1
                 } else if elem.key == "table" || elem.key == "TABLE" || elem.key == "GPOTABLE" {
                     let ids = makeIDs(preferredAnchor: nil)
@@ -190,7 +238,11 @@ enum ProvisionBlockCompiler {
                         anchorPath: anchorPrefix.isEmpty ? nil : anchorPrefix,
                         gutterLabel: nil,
                         heading: nil,
+                        plainBody: "",
                         plainTextLowercased: elem.normalizedText.lowercased(),
+                        scopeChain: scopeChain,
+                        openedScopeDepths: [],
+                        closedScopeDepths: [],
                         content: .table(node: elem)
                     ))
                     index += 1
@@ -203,7 +255,11 @@ enum ProvisionBlockCompiler {
                         anchorPath: anchorPrefix.isEmpty ? nil : anchorPrefix,
                         gutterLabel: nil,
                         heading: nil,
+                        plainBody: "",
                         plainTextLowercased: nestedTable.normalizedText.lowercased(),
+                        scopeChain: scopeChain,
+                        openedScopeDepths: [],
+                        closedScopeDepths: [],
                         content: .table(node: nestedTable)
                     ))
                     index += 1
@@ -211,20 +267,20 @@ enum ProvisionBlockCompiler {
                     if elem.elements.isEmpty {
                         emitCFRStyleParagraph(node: elem, anchorPrefix: anchorPrefix, isExtract: true)
                     } else {
-                        emitUSLMOrGenericChildren(of: elem, anchorPrefix: anchorPrefix, inExtract: true)
+                        emitUSLMOrGenericChildren(of: elem, anchorPrefix: anchorPrefix, scopeChain: scopeChain, inExtract: true)
                     }
                     index += 1
                 } else if corpus == .cfr {
                     emitCFRStyleParagraph(node: elem, anchorPrefix: anchorPrefix, isExtract: inExtract)
                     index += 1
                 } else {
-                    emitProseWithTables(contents: elem.children, anchorPrefix: anchorPrefix, gutter: nil, heading: nil, inExtract: inExtract)
+                    emitProseWithTables(contents: elem.children, anchorPrefix: anchorPrefix, gutter: nil, heading: nil, scopeChain: scopeChain, inExtract: inExtract)
                     index += 1
                 }
             }
         }
 
-        func emitStructuralNode(_ elem: DocumentNode, anchorPrefix: String, inExtract: Bool) {
+        func emitStructuralNode(_ elem: DocumentNode, anchorPrefix: String, scopeChain: [ScopeFrame], inExtract: Bool) {
             let childProv = Provision(raw: elem)
             let localDes = Provision.normalizeDesignator(childProv.value ?? childProv.number) ?? ""
             let nextAnchor = anchorPrefix.isEmpty
@@ -234,6 +290,19 @@ enum ProvisionBlockCompiler {
             let gutter = cleanGutterDesignator(childProv.number)
             let heading = cleanHeadingString(childProv.heading)
 
+            var nextScopeChain = scopeChain
+            if !nextAnchor.isEmpty {
+                let designator = gutter ?? "(\(localDes))"
+                let frame = ScopeFrame(
+                    depth: scopeChain.count + 1,
+                    anchorPath: nextAnchor,
+                    designator: designator,
+                    heading: heading,
+                    kind: childProv.kind
+                )
+                nextScopeChain.append(frame)
+            }
+
             let innerElements = elem.elements.filter { !skippedKeys.contains($0.key) }
 
             if corpus == .irc, let firstInner = innerElements.first, proseElementKeys.contains(firstInner.key) {
@@ -242,12 +311,13 @@ enum ProvisionBlockCompiler {
                     anchorPrefix: nextAnchor,
                     gutter: gutter,
                     heading: heading,
+                    scopeChain: nextScopeChain,
                     inExtract: inExtract
                 )
 
                 for remaining in innerElements.dropFirst() {
                     if Provision.structuralKeys.contains(remaining.key) {
-                        emitStructuralNode(remaining, anchorPrefix: nextAnchor, inExtract: inExtract)
+                        emitStructuralNode(remaining, anchorPrefix: nextAnchor, scopeChain: nextScopeChain, inExtract: inExtract)
                     } else if remaining.key == "table" || remaining.key == "TABLE" || remaining.key == "GPOTABLE" {
                         let tIDs = makeIDs(preferredAnchor: nil)
                         blocks.append(RenderedProvisionBlock(
@@ -256,7 +326,11 @@ enum ProvisionBlockCompiler {
                             anchorPath: nextAnchor.isEmpty ? nil : nextAnchor,
                             gutterLabel: nil,
                             heading: nil,
+                            plainBody: "",
                             plainTextLowercased: remaining.normalizedText.lowercased(),
+                            scopeChain: nextScopeChain,
+                            openedScopeDepths: [],
+                            closedScopeDepths: [],
                             content: .table(node: remaining)
                         ))
                     } else {
@@ -265,6 +339,7 @@ enum ProvisionBlockCompiler {
                             anchorPrefix: nextAnchor,
                             gutter: nil,
                             heading: nil,
+                            scopeChain: nextScopeChain,
                             inExtract: inExtract
                         )
                     }
@@ -279,15 +354,36 @@ enum ProvisionBlockCompiler {
                         anchorPath: nextAnchor.isEmpty ? nil : nextAnchor,
                         gutterLabel: gutter,
                         heading: heading,
+                        plainBody: "",
                         plainTextLowercased: combinedPlain,
+                        scopeChain: nextScopeChain,
+                        openedScopeDepths: [],
+                        closedScopeDepths: [],
                         content: .none
                     ))
                 }
-                emitUSLMOrGenericChildren(of: elem, anchorPrefix: nextAnchor, inExtract: inExtract)
+                emitUSLMOrGenericChildren(of: elem, anchorPrefix: nextAnchor, scopeChain: nextScopeChain, inExtract: inExtract)
             }
         }
 
         // MARK: - CFR Paragraph Decomposition: `(b) <I>Heading</I>—(1) <I>Subheading.</I> Body...`
+
+        func pushCFRTokens(_ tokens: [String], heading: String?) {
+            for (idx, tok) in tokens.enumerated() {
+                let targetDepth = cfrDepth(for: tok, stack: cfrScopeStack)
+                cfrScopeStack.removeAll { $0.depth >= targetDepth }
+                let effectiveDepth = min(targetDepth, (cfrScopeStack.last?.depth ?? 0) + 1)
+                let path = cfrScopeStack.last.map { "\($0.anchorPath)/\(tok)" } ?? tok
+                let frameHeading = (idx == tokens.count - 1) ? heading : nil
+                cfrScopeStack.append(ScopeFrame(
+                    depth: effectiveDepth,
+                    anchorPath: path,
+                    designator: "(\(tok))",
+                    heading: frameHeading,
+                    kind: "cfr-level-\(effectiveDepth)"
+                ))
+            }
+        }
 
         func emitCFRStyleParagraph(node: DocumentNode, anchorPrefix: String, isExtract: Bool) {
             var slice = node.children[...]
@@ -295,14 +391,16 @@ enum ProvisionBlockCompiler {
             var currentGutter: String? = nil
             var currentHeading: String? = nil
             var currentAnchor: String? = nil
+            var pendingTokens: [String] = []
 
             while true {
                 trimLeadingWhitespace(in: &slice)
-                guard let (parsedDesignator, parsedAnchorToken, afterDesignator) = peelLeadingDesignator(from: slice) else {
+                guard let (parsedDesignator, parsedAnchorToken, parsedTokens, afterDesignator) = peelLeadingDesignator(from: slice) else {
                     break
                 }
 
                 currentGutter = parsedDesignator
+                pendingTokens = parsedTokens
                 if currentAnchor == nil {
                     currentAnchor = parsedAnchorToken
                 }
@@ -319,20 +417,27 @@ enum ProvisionBlockCompiler {
 
                     if startsWithChainedDashAndDesignator(slice) {
                         stripLeadingDashesAndSpaces(in: &slice)
-                        let ids = makeIDs(preferredAnchor: parsedAnchorToken)
+                        pushCFRTokens(pendingTokens, heading: currentHeading)
+                        let scopePath = cfrScopeStack.last?.anchorPath ?? parsedAnchorToken
+                        let ids = makeIDs(preferredAnchor: scopePath)
                         let combinedPlain = [currentGutter, currentHeading].compactMap { $0 }.joined(separator: " ").lowercased()
                         blocks.append(RenderedProvisionBlock(
                             id: ids.viewID,
                             storageKey: ids.storageKey,
-                            anchorPath: parsedAnchorToken,
+                            anchorPath: scopePath,
                             gutterLabel: currentGutter,
                             heading: currentHeading,
+                            plainBody: "",
                             plainTextLowercased: combinedPlain,
+                            scopeChain: cfrScopeStack,
+                            openedScopeDepths: [],
+                            closedScopeDepths: [],
                             content: .none
                         ))
                         currentGutter = nil
                         currentHeading = nil
                         currentAnchor = nil
+                        pendingTokens = []
                         continue
                     }
                 }
@@ -353,11 +458,18 @@ enum ProvisionBlockCompiler {
                 }
             }
 
+            if !pendingTokens.isEmpty {
+                pushCFRTokens(pendingTokens, heading: currentHeading)
+            }
+
             let (attr, cites, plain) = buildAttributedFromChildren(Array(slice))
             guard currentGutter != nil || currentHeading != nil || !plain.isEmpty else { return }
 
-            let effectiveAnchor = currentAnchor ?? (anchorPrefix.isEmpty ? nil : anchorPrefix)
-            let ids = makeIDs(preferredAnchor: currentAnchor)
+            let effectiveAnchor = pendingTokens.isEmpty
+                ? (cfrScopeStack.last?.anchorPath ?? (anchorPrefix.isEmpty ? nil : anchorPrefix))
+                : (cfrScopeStack.last?.anchorPath ?? currentAnchor)
+            let preferredAnchor = pendingTokens.isEmpty ? nil : effectiveAnchor
+            let ids = makeIDs(preferredAnchor: preferredAnchor)
             let combinedPlain = [currentGutter, currentHeading, plain].compactMap { $0 }.joined(separator: " ").lowercased()
 
             blocks.append(RenderedProvisionBlock(
@@ -366,13 +478,147 @@ enum ProvisionBlockCompiler {
                 anchorPath: effectiveAnchor,
                 gutterLabel: currentGutter,
                 heading: currentHeading,
+                plainBody: plain,
                 plainTextLowercased: combinedPlain,
+                scopeChain: cfrScopeStack,
+                openedScopeDepths: [],
+                closedScopeDepths: [],
                 content: plain.isEmpty ? .none : .textBlock(defaultAttributed: attr, citations: cites, isExtract: isExtract)
             ))
         }
 
-        emitUSLMOrGenericChildren(of: provision.raw, anchorPrefix: "", inExtract: false)
+        emitUSLMOrGenericChildren(of: provision.raw, anchorPrefix: "", scopeChain: [], inExtract: false)
+        annotateScopeBoundaries(&blocks)
         return blocks
+    }
+
+    // MARK: - Scope Boundaries & Outline Tree
+
+    private static func annotateScopeBoundaries(_ blocks: inout [RenderedProvisionBlock]) {
+        for i in blocks.indices {
+            let current = blocks[i].scopeChain
+            let prev = i > 0 ? blocks[i - 1].scopeChain : []
+            let next = i + 1 < blocks.count ? blocks[i + 1].scopeChain : []
+
+            var opened = Set<Int>()
+            for frame in current {
+                if !prev.contains(where: { $0.depth == frame.depth && $0.anchorPath == frame.anchorPath }) {
+                    opened.insert(frame.depth)
+                }
+            }
+
+            var closed = Set<Int>()
+            for frame in current {
+                if !next.contains(where: { $0.depth == frame.depth && $0.anchorPath == frame.anchorPath }) {
+                    closed.insert(frame.depth)
+                }
+            }
+
+            blocks[i].openedScopeDepths = opened
+            blocks[i].closedScopeDepths = closed
+        }
+    }
+
+    static func buildOutline(from blocks: [RenderedProvisionBlock]) -> [JumpOutlineNode] {
+        final class BuilderNode {
+            let id: String
+            let anchorPath: String
+            let depth: Int
+            let designator: String
+            var heading: String?
+            var children: [BuilderNode] = []
+
+            init(id: String, anchorPath: String, depth: Int, designator: String, heading: String?) {
+                self.id = id
+                self.anchorPath = anchorPath
+                self.depth = depth
+                self.designator = designator
+                self.heading = heading
+            }
+
+            func freeze() -> JumpOutlineNode {
+                JumpOutlineNode(
+                    id: id,
+                    anchorPath: anchorPath,
+                    depth: depth,
+                    designator: designator,
+                    heading: heading,
+                    children: children.map { $0.freeze() }
+                )
+            }
+        }
+
+        var roots: [BuilderNode] = []
+        var byPath: [String: BuilderNode] = [:]
+
+        for block in blocks {
+            for (idx, frame) in block.scopeChain.enumerated() {
+                if let existing = byPath[frame.anchorPath] {
+                    if existing.heading == nil, let h = frame.heading, !h.isEmpty {
+                        existing.heading = h
+                    }
+                } else {
+                    let node = BuilderNode(
+                        id: block.id,
+                        anchorPath: frame.anchorPath,
+                        depth: frame.depth,
+                        designator: frame.designator,
+                        heading: frame.heading
+                    )
+                    byPath[frame.anchorPath] = node
+                    if idx == 0 {
+                        roots.append(node)
+                    } else {
+                        let parentPath = block.scopeChain[idx - 1].anchorPath
+                        byPath[parentPath]?.children.append(node)
+                    }
+                }
+            }
+        }
+
+        return roots.map { $0.freeze() }
+    }
+
+    private static let romanNumerals: Set<String> = [
+        "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x",
+        "xi", "xii", "xiii", "xiv", "xv", "xvi", "xvii", "xviii", "xix", "xx",
+    ]
+
+    private static func cfrDepth(for token: String, stack: [ScopeFrame]) -> Int {
+        if token.allSatisfy(\.isNumber) {
+            if stack.last?.depth == 4 || (stack.contains(where: { $0.depth == 4 }) && stack.last?.depth == 5) {
+                return 5
+            }
+            return 2
+        }
+        if token.allSatisfy(\.isUppercase) {
+            return 4
+        }
+        if romanNumerals.contains(token) {
+            if token.count > 1 {
+                return 3
+            }
+            // Single-char i/v/x can be either a Roman numeral at depth 3 or a top-level letter at depth 1.
+            if stack.contains(where: { $0.depth == 2 }) {
+                let level1 = stack.first(where: { $0.depth == 1 })?.designator
+                let level3 = stack.last(where: { $0.depth == 3 })?.designator
+                if token == "i" && level1 == "(h)" && level3 != nil {
+                    return 1
+                }
+                if token == "v" && level1 == "(u)" && level3 != "(iv)" {
+                    return 1
+                }
+                if token == "x" && level1 == "(w)" && level3 != "(ix)" {
+                    return 1
+                }
+                return 3
+            }
+            return 1
+        }
+        if token.allSatisfy(\.isLowercase) {
+            return 1
+        }
+        return max(1, stack.last?.depth ?? 1)
     }
 
     // MARK: - CFR Token Peeling Helpers
@@ -402,7 +648,7 @@ enum ProvisionBlockCompiler {
 
     private static func peelLeadingDesignator(
         from slice: ArraySlice<DocumentNode.Content>
-    ) -> (display: String, firstToken: String, remainder: ArraySlice<DocumentNode.Content>)? {
+    ) -> (display: String, firstToken: String, tokens: [String], remainder: ArraySlice<DocumentNode.Content>)? {
         guard let first = slice.first, case .text(let text) = first, text.first == "(" else {
             return nil
         }
@@ -430,7 +676,7 @@ enum ProvisionBlockCompiler {
             rebuilt.append(contentsOf: nextSlice)
             nextSlice = rebuilt[...]
         }
-        return (display, primary, nextSlice)
+        return (display, primary, parts, nextSlice)
     }
 
     private static func startsWithChainedDashAndDesignator(_ slice: ArraySlice<DocumentNode.Content>) -> Bool {

@@ -14,7 +14,8 @@ public struct ProvisionReaderView: View {
     @AppStorage("readerFontSize") private var readerFontSize: Double = 16.0
     @AppStorage(ViewVisibilityKey.showSectionToolbar) private var showSectionToolbar: Bool = false
     @AppStorage(ViewVisibilityKey.showRelatedRegs) private var showRelatedRegs: Bool = false
-    @AppStorage(ViewVisibilityKey.showSubsectionJumpBar) private var showSubsectionJumpBar: Bool = false
+    @AppStorage(ViewVisibilityKey.showJumpBar) private var showJumpBar: Bool = true
+    @AppStorage(ViewVisibilityKey.showNestingHighlights) private var showNestingHighlights: Bool = true
     @AppStorage(ViewVisibilityKey.showSectionGutter) private var showSectionGutter: Bool = false
     @AppStorage(ViewVisibilityKey.showHistoryNotes) private var showHistoryNotes: Bool = false
 
@@ -30,12 +31,25 @@ public struct ProvisionReaderView: View {
 
     @State private var record: SectionRecord?
     @State private var compiledBlocks: [RenderedProvisionBlock] = []
+    @State private var blockIndexByID: [String: Int] = [:]
+    @State private var outlineRoots: [JumpOutlineNode] = []
+    @State private var activeScopeChain: [ScopeFrame] = []
+    @State private var siblingSections: [SectionSummary] = []
     @State private var relatedRegs: [SectionSummary] = []
     @State private var parentIRC: SectionSummary?
     @State private var adjacent: (previous: SectionSummary?, next: SectionSummary?) = (nil, nil)
     @State private var hasSectionNote: Bool = false
-    @State private var inSectionFilter: String = ""
     @State private var highlightedAnchor: String?
+    @State private var hoveredBlockID: String? = nil
+    @State private var hoveredAnchorPath: String? = nil
+
+    @FocusState private var isContentAreaFocused: Bool
+    @FocusState private var isFindFieldFocused: Bool
+    @State private var isTextViewFocused: Bool = false
+    @State private var isFindBarVisible: Bool = false
+    @State private var findQuery: String = ""
+    @State private var findMatches: [InSectionSearchMatch] = []
+    @State private var activeMatchIndex: Int = 0
 
     public init(
         route: ProvisionRoute,
@@ -83,6 +97,17 @@ public struct ProvisionReaderView: View {
         })
     }
 
+    private var isReaderFocused: Bool {
+        isContentAreaFocused || isTextViewFocused || isFindFieldFocused
+    }
+
+    private var activeMatch: InSectionSearchMatch? {
+        guard !findMatches.isEmpty, activeMatchIndex >= 0, activeMatchIndex < findMatches.count else {
+            return nil
+        }
+        return findMatches[activeMatchIndex]
+    }
+
     @ViewBuilder
     private func loadedBody(record: SectionRecord) -> some View {
         ScrollViewReader { proxy in
@@ -91,7 +116,7 @@ public struct ProvisionReaderView: View {
                     summary: record.summary,
                     fontSize: readerFontSize,
                     showToolbar: showSectionToolbar,
-                    filterText: $inSectionFilter,
+                    filterText: $findQuery,
                     readerFontSize: $readerFontSize,
                     canGoPrevious: adjacent.previous != nil,
                     canGoNext: adjacent.next != nil,
@@ -148,14 +173,46 @@ public struct ProvisionReaderView: View {
                     )
                 }
 
-                if showSubsectionJumpBar {
-                    SubsectionJumpBarView(
-                        anchors: jumpAnchors(for: record.provision),
-                        highlightedAnchor: highlightedAnchor,
-                        onSelect: { subVal in
-                            highlightedAnchor = subVal
-                            proxy.scrollTo("anchor:\(subVal)", anchor: .top)
+                if showJumpBar {
+                    SectionJumpBarView(
+                        summary: record.summary,
+                        siblingSections: siblingSections,
+                        relatedRegs: relatedRegs,
+                        parentIRC: parentIRC,
+                        outlineRoots: outlineRoots,
+                        activeScopeChain: activeScopeChain,
+                        onNavigateSection: { targetRoute in
+                            onNavigate(targetRoute)
+                        },
+                        onJumpToBlock: { blockID, anchorPath in
+                            highlightedAnchor = anchorPath
+                            if let idx = blockIndexByID[blockID], idx < compiledBlocks.count {
+                                activeScopeChain = compiledBlocks[idx].scopeChain
+                            }
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                proxy.scrollTo(blockID, anchor: .top)
+                            }
+                        },
+                        onJumpToTop: {
+                            highlightedAnchor = nil
+                            activeScopeChain = []
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                proxy.scrollTo("section-top", anchor: .top)
+                            }
                         }
+                    )
+                }
+
+                if isFindBarVisible {
+                    InSectionFindBarView(
+                        query: $findQuery,
+                        sectionTitle: record.summary.displayTitle,
+                        matchCount: findMatches.count,
+                        activeMatchIndex: activeMatchIndex,
+                        isFindFieldFocused: $isFindFieldFocused,
+                        onNext: { stepMatch(delta: 1, proxy: proxy) },
+                        onPrevious: { stepMatch(delta: -1, proxy: proxy) },
+                        onClose: { closeInSectionFind() }
                     )
                 }
 
@@ -165,12 +222,33 @@ public struct ProvisionReaderView: View {
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
+                        Color.clear
+                            .frame(height: 0)
+                            .id("section-top")
+
                         ProvisionBodySheetView(
                             blocks: compiledBlocks,
                             fontSize: readerFontSize,
                             showGutter: showSectionGutter,
+                            showNestingHighlights: showNestingHighlights,
+                            hoveredAnchorPath: hoveredAnchorPath,
+                            hoveredRootBlockID: hoveredAnchorPath == nil ? hoveredBlockID : nil,
                             highlightedAnchor: highlightedAnchor,
-                            filterQueryLowercased: inSectionFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                            searchQuery: findQuery,
+                            activeMatch: activeMatch,
+                            onSelectBlock: { block in
+                                isContentAreaFocused = true
+                                activeScopeChain = block.scopeChain
+                            },
+                            onHoverBlock: { block, hovering in
+                                handleBlockHover(block: block, hovering: hovering)
+                            },
+                            onFindInSection: {
+                                openInSectionFind()
+                            },
+                            onTextViewFocusChange: { focused in
+                                isTextViewFocused = focused
+                            },
                             onOpenCitation: { target, disposition in
                                 openTarget(target, disposition: disposition)
                             },
@@ -194,9 +272,54 @@ public struct ProvisionReaderView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { visibleIDs in
+                    updateActiveScope(from: visibleIDs)
+                }
+                .onHover { hovering in
+                    if !hovering {
+                        hoveredBlockID = nil
+                        hoveredAnchorPath = nil
+                    }
+                }
+                .focusable(true)
+                .focused($isContentAreaFocused)
+                .focusEffectDisabled()
+                .overlay {
+                    RoundedRectangle(cornerRadius: 4)
+                        .stroke(Color.accentColor.opacity(isContentAreaFocused ? 0.40 : 0), lineWidth: 1.5)
+                        .padding(2)
+                        .allowsHitTesting(false)
+                }
+                .simultaneousGesture(
+                    TapGesture().onEnded {
+                        isContentAreaFocused = true
+                    }
+                )
+                .onKeyPress(phases: .down) { press in
+                    if press.modifiers == .control && press.key == KeyEquivalent("f") {
+                        openInSectionFind()
+                        return .handled
+                    }
+                    if press.key == .escape && isFindBarVisible {
+                        closeInSectionFind()
+                        return .handled
+                    }
+                    return .ignored
+                }
+            }
+            .focusedValue(\.focusedReaderActions, isReaderFocused ? makeFocusedReaderActions(proxy: proxy) : nil)
+            .onChange(of: findQuery) { _, newValue in
+                if !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isFindBarVisible {
+                    isFindBarVisible = true
+                }
+                recomputeFindMatches(proxy: proxy, jumpToFirst: true)
+            }
+            .onChange(of: showSectionGutter) { _, _ in
+                recomputeFindMatches(proxy: proxy, jumpToFirst: false)
             }
             .onChange(of: compiledBlocks.count) { _, _ in
                 scrollToRouteAnchor(proxy: proxy)
+                recomputeFindMatches(proxy: proxy, jumpToFirst: false)
             }
             .onChange(of: route.anchor) { _, _ in
                 scrollToRouteAnchor(proxy: proxy)
@@ -204,66 +327,166 @@ public struct ProvisionReaderView: View {
         }
     }
 
-    private func jumpAnchors(for provision: Provision) -> [String] {
-        if !provision.children.isEmpty {
-            return provision.children.compactMap { Provision.normalizeDesignator($0.value ?? $0.number) }
+    private func makeFocusedReaderActions(proxy: ScrollViewProxy) -> FocusedReaderActions {
+        FocusedReaderActions(
+            openFindInSection: { openInSectionFind() },
+            findNext: { stepMatch(delta: 1, proxy: proxy) },
+            findPrevious: { stepMatch(delta: -1, proxy: proxy) },
+            canStepMatches: !findMatches.isEmpty
+        )
+    }
+
+    private func openInSectionFind() {
+        isFindBarVisible = true
+        Task { @MainActor in
+            isFindFieldFocused = true
         }
-        var seen = Set<String>()
-        var out: [String] = []
-        for block in compiledBlocks {
-            if let tok = block.anchorPath,
-               tok.count == 1,
-               let ch = tok.first, ch.isLowercase,
-               seen.insert(tok).inserted {
-                out.append(tok)
+    }
+
+    private func closeInSectionFind() {
+        isFindBarVisible = false
+        findQuery = ""
+        findMatches = []
+        activeMatchIndex = 0
+        isContentAreaFocused = true
+    }
+
+    private func recomputeFindMatches(proxy: ScrollViewProxy, jumpToFirst: Bool) {
+        let trimmed = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            findMatches = []
+            activeMatchIndex = 0
+            return
+        }
+        let matches = InSectionSearchEngine.findMatches(
+            query: trimmed,
+            in: compiledBlocks,
+            showGutter: showSectionGutter
+        )
+        findMatches = matches
+        guard !matches.isEmpty else {
+            activeMatchIndex = 0
+            return
+        }
+        if jumpToFirst || activeMatchIndex >= matches.count {
+            activeMatchIndex = 0
+        }
+        scrollToMatch(at: activeMatchIndex, proxy: proxy)
+    }
+
+    private func stepMatch(delta: Int, proxy: ScrollViewProxy) {
+        guard !findMatches.isEmpty else { return }
+        let count = findMatches.count
+        activeMatchIndex = ((activeMatchIndex + delta) % count + count) % count
+        scrollToMatch(at: activeMatchIndex, proxy: proxy)
+    }
+
+    private func scrollToMatch(at index: Int, proxy: ScrollViewProxy) {
+        guard index >= 0, index < findMatches.count else { return }
+        let match = findMatches[index]
+        if match.blockIndex < compiledBlocks.count {
+            activeScopeChain = compiledBlocks[match.blockIndex].scopeChain
+        }
+        withAnimation(.easeInOut(duration: 0.14)) {
+            proxy.scrollTo(match.blockID, anchor: .center)
+        }
+    }
+
+    private func handleBlockHover(block: RenderedProvisionBlock, hovering: Bool) {
+        if hovering {
+            hoveredBlockID = block.id
+            hoveredAnchorPath = block.scopeChain.last?.anchorPath
+        } else if hoveredBlockID == block.id {
+            hoveredBlockID = nil
+            hoveredAnchorPath = nil
+        }
+    }
+
+    private func updateActiveScope(from visibleIDs: [String]) {
+        var bestIndex = Int.max
+        var bestBlock: RenderedProvisionBlock?
+        for id in visibleIDs {
+            if let idx = blockIndexByID[id], idx < bestIndex {
+                bestIndex = idx
+                bestBlock = compiledBlocks[idx]
             }
         }
-        return out
+        if let bestBlock, bestBlock.scopeChain != activeScopeChain {
+            activeScopeChain = bestBlock.scopeChain
+        }
     }
 
     // MARK: - Async Off-Main-Thread Section Load + Flat Block Compilation
 
     private func loadSectionAsync(sectionID: String, initialAnchor: String?) async {
         highlightedAnchor = initialAnchor
+        hoveredBlockID = nil
+        hoveredAnchorPath = nil
         let db = corpus.database
         let loaded = await Task.detached(priority: .userInitiated) { () -> (
             SectionRecord?,
             [RenderedProvisionBlock],
+            [String: Int],
+            [JumpOutlineNode],
             (previous: SectionSummary?, next: SectionSummary?),
             [SectionSummary],
             SectionSummary?,
             String
         ) in
             guard let rec = db.sectionRecord(forID: sectionID) else {
-                return (nil, [], (nil, nil), [], nil, "")
+                return (nil, [], [:], [], (nil, nil), [], nil, "")
             }
             let blocks = ProvisionBlockCompiler.compile(
                 sectionID: rec.summary.id,
                 provision: rec.provision,
                 corpus: rec.summary.corpus
             )
+            var idxMap: [String: Int] = [:]
+            idxMap.reserveCapacity(blocks.count)
+            for (idx, blk) in blocks.enumerated() {
+                idxMap[blk.id] = idx
+            }
+            let outline = ProvisionBlockCompiler.buildOutline(from: blocks)
             let adj = db.adjacentSections(around: rec.summary)
             let savedNote = db.userNote(for: sectionID)
             if rec.summary.corpus == .irc {
                 let regs = db.relatedRegulations(forIRCSection: rec.summary.number)
-                return (rec, blocks, adj, regs, nil, savedNote)
+                return (rec, blocks, idxMap, outline, adj, regs, nil, savedNote)
             } else {
                 let parent = rec.summary.parentIRC.flatMap {
                     db.resolve(CitationTarget(corpus: .irc, sectionNumber: $0))
                 }
-                return (rec, blocks, adj, [], parent, savedNote)
+                return (rec, blocks, idxMap, outline, adj, [], parent, savedNote)
             }
         }.value
 
         guard !Task.isCancelled else { return }
         record = loaded.0
         compiledBlocks = loaded.1
-        adjacent = loaded.2
-        relatedRegs = loaded.3
-        parentIRC = loaded.4
+        blockIndexByID = loaded.2
+        outlineRoots = loaded.3
+        adjacent = loaded.4
+        relatedRegs = loaded.5
+        parentIRC = loaded.6
+
+        if let summary = loaded.0?.summary {
+            let cachedGroups = summary.corpus == .irc ? corpus.ircGroups : corpus.cfrGroups
+            let groups = cachedGroups.isEmpty ? db.hierarchyGroups(for: summary.corpus) : cachedGroups
+            siblingSections = groups.first(where: { $0.breadcrumb == summary.breadcrumb })?.sections ?? []
+        } else {
+            siblingSections = []
+        }
+
+        if let anchor = initialAnchor,
+           let matchedBlock = loaded.1.first(where: { $0.anchorPath == anchor || $0.id == "anchor:\(anchor)" }) {
+            activeScopeChain = matchedBlock.scopeChain
+        } else {
+            activeScopeChain = []
+        }
+
         let docNote = document?.wrappedValue.note(for: sectionID)
         let docNotePlain = docNote.map { String($0.characters) } ?? ""
-        let effectiveNote = loaded.5.isEmpty ? docNotePlain : loaded.5
+        let effectiveNote = loaded.7.isEmpty ? docNotePlain : loaded.7
         hasSectionNote = !effectiveNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 

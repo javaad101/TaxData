@@ -16,11 +16,13 @@ struct TaxCodeApp: App {
     @State private var document = TaxWorkflowDocument()
     @State private var corpus = CorpusController()
     @FocusedValue(\.focusedWindowActions) private var windowActions
+    @FocusedValue(\.focusedReaderActions) private var readerActions
     @AppStorage("readerFontSize") private var readerFontSize: Double = 16.0
     @AppStorage(ViewVisibilityKey.showTabBar) private var showTabBar: Bool = false
     @AppStorage(ViewVisibilityKey.showSectionToolbar) private var showSectionToolbar: Bool = false
     @AppStorage(ViewVisibilityKey.showRelatedRegs) private var showRelatedRegs: Bool = false
-    @AppStorage(ViewVisibilityKey.showSubsectionJumpBar) private var showSubsectionJumpBar: Bool = false
+    @AppStorage(ViewVisibilityKey.showJumpBar) private var showJumpBar: Bool = true
+    @AppStorage(ViewVisibilityKey.showNestingHighlights) private var showNestingHighlights: Bool = true
     @AppStorage(ViewVisibilityKey.showSectionGutter) private var showSectionGutter: Bool = false
     @AppStorage(ViewVisibilityKey.showHistoryNotes) private var showHistoryNotes: Bool = false
 
@@ -47,6 +49,24 @@ struct TaxCodeApp: App {
                     }
                 }
                 .keyboardShortcut("f", modifiers: .command)
+
+                Button("Find in Section…") {
+                    readerActions?.openFindInSection()
+                }
+                .keyboardShortcut("f", modifiers: .control)
+                .disabled(readerActions == nil)
+
+                Button("Find Next in Section") {
+                    readerActions?.findNext()
+                }
+                .keyboardShortcut("g", modifiers: .control)
+                .disabled(!(readerActions?.canStepMatches ?? false))
+
+                Button("Find Previous in Section") {
+                    readerActions?.findPrevious()
+                }
+                .keyboardShortcut("g", modifiers: [.control, .shift])
+                .disabled(!(readerActions?.canStepMatches ?? false))
             }
 
             CommandGroup(after: .newItem) {
@@ -62,7 +82,8 @@ struct TaxCodeApp: App {
                 Toggle("Tab Bar", isOn: $showTabBar)
                 Toggle("Section Toolbar", isOn: $showSectionToolbar)
                 Toggle("Related Regulations", isOn: $showRelatedRegs)
-                Toggle("Subsection Jump Bar", isOn: $showSubsectionJumpBar)
+                Toggle("Jump Bar", isOn: $showJumpBar)
+                Toggle("Nesting Highlights", isOn: $showNestingHighlights)
                 Toggle("Subsection Gutter", isOn: $showSectionGutter)
                 Toggle("History & Statutory Notes", isOn: $showHistoryNotes)
 
@@ -169,7 +190,8 @@ struct TaxCodeApp: App {
         showTabBar = visible
         showSectionToolbar = visible
         showRelatedRegs = visible
-        showSubsectionJumpBar = visible
+        showJumpBar = visible
+        showNestingHighlights = visible
         showSectionGutter = visible
         showHistoryNotes = visible
     }
